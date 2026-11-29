@@ -1,7 +1,7 @@
 // The hyphal mat: the fine, cottony web of single hyphae around the cords.
 //
-// Each cord, once it has grown on screen, sprouts a few dozen fine,
-// wavy hyphae that grow out over a couple of seconds and then settle into a world-sized image that builds up over time — so a
+// Each cord, once it has grown on screen, sprouts a few short, fine
+// hyphae that grow out over a couple of seconds and then settle into a world-sized image that builds up over time — so a
 // well-explored patch of soil turns into a dense white mat, the way real
 // mycelium does, at no per-frame cost. The mat slowly fades (old hyphae
 // die and are reabsorbed), so it marks where the colony has been recently
@@ -84,27 +84,20 @@ export class HyphalMat {
       const ci = Math.floor(my / CELL) * Math.ceil(WORLD_W / CELL) + Math.floor(mx / CELL);
       const room = Math.max(0, 1 - (this.cover[ci] || 0) / FULL);
       if (ci >= 0 && ci < this.cover.length) this.cover[ci] += 1;
-      const base = 10 + Math.min(10, (D ? D[e] : 0.5) * 4);
+      const base = 2 + Math.min(2, (D ? D[e] : 0.5));
       // Inside the log the mycelium is hidden in the wood: only a little shows.
       const inWood = this.typeAt(mx, my) === WOOD;
       const n = Math.round(base * (0.2 + r() * 1.6) * room * (inWood ? 0.15 : 1) * scale);
 
-      // A fibre running along the cord.
-      if (room > 0.1) {
-        const o = (r() - 0.5) * 1.4;
-        const nx = -Math.sin(ang) * o, ny = Math.cos(ang) * o;
-        pts.push(ax + nx, ay + ny, mx + nx * 1.5, my + ny * 1.5, (mx + bx) / 2 + nx, (my + by) / 2 + ny, bx + nx * 0.5, by + ny * 0.5);
-        cls.push(2); delay.push(r() * 0.3);
-      }
       for (let k = 0; k < n; k++) {
         const [sx, sy] = along(r());
         // Any direction, but more often forward and out to the sides.
-        let a = ang + (r() < 0.5 ? -1 : 1) * (0.25 + Math.pow(r(), 1.4) * 2.6);
-        const L = 2 + Math.pow(r(), 2.2) * 34;
+        let a = ang + (r() < 0.5 ? -1 : 1) * (0.3 + Math.pow(r(), 1.4) * 1.6);
+        const L = 2 + Math.pow(r(), 2) * 12;
         let x = sx, y = sy;
         pts.push(x, y);
         for (let s = 0; s < 3; s++) {
-          a += (r() - 0.5) * 0.9;
+          a += (r() - 0.5) * 0.5;
           x += Math.cos(a) * L / 3; y += Math.sin(a) * L / 3;
           pts.push(x, y);
         }
@@ -113,20 +106,6 @@ export class HyphalMat {
         if (te === AIR || te === ROCK || tm === AIR) { pts.length -= 8; continue; }
         cls.push(r() < 0.3 ? 1 : 0);
         delay.push(r() * 0.6);
-        // Some hairs branch.
-        if (r() < 0.35) {
-          const i = pts.length - 6;
-          let bx2 = pts[i], by2 = pts[i + 1], a2 = a + (r() < 0.5 ? -1 : 1) * (0.5 + r() * 0.7);
-          const L2 = L * (0.25 + r() * 0.4);
-          pts.push(bx2, by2);
-          for (let s = 0; s < 3; s++) {
-            a2 += (r() - 0.5) * 0.8;
-            bx2 += Math.cos(a2) * L2 / 3; by2 += Math.sin(a2) * L2 / 3;
-            pts.push(bx2, by2);
-          }
-          if (this.typeAt(bx2, by2) === AIR) { pts.length -= 8; continue; }
-          cls.push(0); delay.push(0.4 + r() * 0.5);
-        }
       }
     }
     if (!cls.length) return;

@@ -219,7 +219,6 @@ export class NetworkView {
 
     // Slider 0..1 maps to 0..1.5; by day the glow is about half its night strength.
     const G = resourceView ? 0 : this.glowSetting * 1.5 * (0.5 + 0.5 * night);
-    if (G > 0.01 && (this.edgeCount > 0 || this.tips)) this.drawGlow(ctx, cam, dpr, now, speed, G);
     this.drawSpore(ctx, cam.zoom, now);
   }
 
@@ -243,7 +242,7 @@ export class NetworkView {
       for (let e = 0; e < this.edgeCount; e++) {
         if (bk[e] >= 2 && hash01(e * 7919 + ((T / 360) | 0) * 104729) < share * (bk[e] / 8)) old.push(e);
       }
-      this.mat.deposit(old, this.segs, this.D, this.mid, 0.35);
+      this.mat.deposit(old, this.segs, this.D, this.mid, 0.5);
     }
     this.mat.age(this.simT);
   }
@@ -311,12 +310,8 @@ export class NetworkView {
         ctx.globalCompositeOperation = 'source-over';
         continue;
       }
-      // A light stand-in for the haze, then the cord.
-      ctx.strokeStyle = 'rgba(245,240,230,0.08)';
-      ctx.lineWidth = b.w * 3.2 + 2.5;
-      ctx.stroke(paths[k]);
-      ctx.strokeStyle = `rgba(248,244,236,${b.a})`;
-      ctx.lineWidth = Math.max(b.w * 0.85, (0.4 + 0.07 * k) / z);
+      ctx.strokeStyle = `rgba(236,226,206,${b.a * 0.9})`;
+      ctx.lineWidth = Math.max(b.w * 0.85, (0.3 + 0.07 * k) / z);
       ctx.stroke(paths[k]);
     }
   }
@@ -440,16 +435,7 @@ export class NetworkView {
       return;
     }
 
-    // Cotton: two soft hazes drawn small and scaled up (that's the blur),
-    // then the cream cords on top.
-    this.haze(this.haze1, 0.25, paths, cam, dpr, 3.2, 2.5, 0.09, W, H);
-    this.haze(this.haze2, 0.125, paths, cam, dpr, 7, 5, 0.05, W, H);
-    c.imageSmoothingEnabled = true;
-    c.drawImage(this.haze2, 0, 0, W, H);
-    c.drawImage(this.haze1, 0, 0, W, H);
-
-    this.renderRouteGlow(cam, dpr, W, H, paths);
-
+    // Plain cream cords: no haze, no glow.
     c.setTransform(z, 0, 0, z, -cam.x * z, -cam.y * z);
     c.lineCap = 'round';
     c.lineJoin = 'round';
@@ -463,7 +449,7 @@ export class NetworkView {
       c.stroke(pathsIn[k]);
       // Thick cords: a brighter strand down the middle gives them body.
       if (k >= 4) {
-        c.strokeStyle = 'rgba(255,251,242,0.32)';
+        c.strokeStyle = 'rgba(255,251,242,0.22)';
         c.lineWidth = w * 0.35;
         c.stroke(paths[k]);
       }
@@ -525,52 +511,25 @@ export class NetworkView {
 
   // --- Growing tips -------------------------------------------------------------------
 
-  // Each growing tip: the cord extends smoothly and ends in a feathery fan
-  // of fine hyphae.
+  // Each growing tip: the cord extends smoothly toward where it's heading.
   drawFans(ctx, cam) {
-    const t = this.tips, P = this.placed;
-    if (!t || !P) return;
+    const P = this.placed;
+    if (!P) return;
     const z = cam.zoom;
     const vx0 = cam.x - 20, vy0 = cam.y - 20, vx1 = cam.x + cam.vw / z + 20, vy1 = cam.y + cam.vh / z + 20;
     const stem = new Path2D();
-    const fans = [new Path2D(), new Path2D()];
-    for (let k = 0, i = 0; k < P.length; k += 7, i += TIP_STRIDE) {
+    for (let k = 0; k < P.length; k += 7) {
       const show = P[k + 5];
       if (!show) continue;
-      const ex = P[k + 2], ey = P[k + 3], ang = P[k + 4];
+      const ex = P[k + 2], ey = P[k + 3];
       if (ex < vx0 || ex > vx1 || ey < vy0 || ey > vy1) continue;
       if (show === 1) { stem.moveTo(P[k], P[k + 1]); stem.lineTo(ex, ey); }
-      if (P[k + 6]) continue; // long-idle tips keep their stem but lose the fan
-      // A loose fringe of wavy hyphae leading the tip: uneven in number,
-      // length and direction. Shape is fixed per tip so it doesn't reshuffle.
-      let h = Math.imul(t[i + 6] + 1, 0x9e3779b1) >>> 0;
-      const rnd = () => ((h = Math.imul(h ^ (h >>> 13), 0x5bd1e995) >>> 0) / 4294967296);
-      const count = 5 + Math.floor(rnd() * 7);
-      const skew = (rnd() - 0.5) * 0.8;
-      for (let f = 0; f < count; f++) {
-        let a = ang + skew + (rnd() - 0.5) * 2.2;
-        const len = 3 + Math.pow(rnd(), 1.6) * 18;
-        const back = rnd() * 8;
-        let x = ex - Math.cos(ang) * back, y = ey - Math.sin(ang) * back;
-        const p = fans[rnd() < 0.4 ? 0 : 1];
-        p.moveTo(x, y);
-        for (let s = 0; s < 3; s++) {
-          a += (rnd() - 0.5) * 0.8;
-          x += Math.cos(a) * len / 3; y += Math.sin(a) * len / 3;
-          p.lineTo(x, y);
-        }
-      }
     }
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(248,244,236,0.45)';
-    ctx.lineWidth = Math.max(0.3, 0.45 / z);
+    ctx.strokeStyle = 'rgba(236,226,206,0.3)';
+    ctx.lineWidth = Math.max(0.3, 0.3 / z);
     ctx.stroke(stem);
-    ctx.lineWidth = Math.max(0.16, 0.32 / z);
-    ctx.strokeStyle = 'rgba(248,244,236,0.26)';
-    ctx.stroke(fans[0]);
-    ctx.strokeStyle = 'rgba(248,244,236,0.14)';
-    ctx.stroke(fans[1]);
   }
 
   // Resource view: tips simply extend as thin lines.

@@ -100,18 +100,6 @@ document.getElementById('newWorld').addEventListener('click', () => startWorld(r
 document.getElementById('rain').addEventListener('click', () => worker.postMessage({ type: 'rain', hours: 8 }));
 resBtn.addEventListener('click', () => setResourceView(!renderer.resourceView));
 
-// Glow strength, remembered between visits.
-const glowEl = document.getElementById('glow');
-try {
-  const saved = localStorage.getItem('mushroom.glow2');
-  if (saved !== null) glowEl.value = saved;
-} catch { /* storage unavailable */ }
-const applyGlow = () => {
-  renderer.network.glowSetting = glowEl.value / 100;
-  try { localStorage.setItem('mushroom.glow2', glowEl.value); } catch { /* ignore */ }
-};
-glowEl.addEventListener('input', applyGlow);
-applyGlow();
 
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
