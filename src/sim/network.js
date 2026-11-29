@@ -27,14 +27,15 @@ const SEG_COST = 0.6;        // biomass per new segment
 const SPORE_RESERVE = 70;    // biomass a spore starts with
 const SENSE_DIST = 14;       // how far ahead a tip samples, units
 const TURN_STEPS = [-0.45, -0.22, 0, 0.22, 0.45];
-const BRANCH_BASE = 0.08;    // branch chance per segment in poor soil
+const BRANCH_BASE = 0.1;     // branch chance per segment in poor soil
 const BRANCH_RICH = 0.5;     // extra branch chance per unit of local nutrient
 const BRANCH_FOOD = 0.2;     // extra branch chance inside food
-const FED_BRANCH = 2;        // up to 3x branching when well fed and well supplied
+const FED_BRANCH = 4;        // up to 5x branching when well fed and well supplied
 const MAX_TIPS = 500;
 const CROWD_LIMIT = 5;       // nodes per cell above which tips won't branch
 const FUSE_RADIUS = 4.5;
 const FUSE_CHANCE = 0.65;
+const CROSS_FUSE_CHANCE = 0.4; // a tip meeting a cord across its path fuses (else turns aside)
 const FUSE_MIN_SEGS = 6;     // a new tip can't fuse until it has grown this far
 
 // The slow step (feeding, routes, upkeep, adaptation) runs with the
@@ -87,6 +88,8 @@ export function createNetwork(world) {
     // Nodes.
     nx: new Float32Array(cap), ny: new Float32Array(cap),
     nOwner: new Int32Array(cap), nSeq: new Int32Array(cap),
+    nIn: new Int32Array(cap), // the cord that grew to this node (-1: none)
+    nFuse: new Int32Array(cap), // a fusion cord that grew out of this node (-1: none)
     nBorn: new Float32Array(cap),
     nDeg: new Int16Array(cap), nAlive: new Uint8Array(cap),
     next: new Int32Array(cap),
@@ -160,7 +163,9 @@ export function stepNetwork(net, rng, minute) {
   net.minute = minute;
   const tips = net.tips;
   let active = 0;
-  for (const t of tips) if (!t.dead) active++;
+  // Growing tips by node, so others can see the segments they're growing.
+  net.tipAt = new Map();
+  for (const t of tips) if (!t.dead) { active++; net.tipAt.set(t.node, t); }
 
   for (let k = 0; k < tips.length; k++) {
     const tip = tips[k];
@@ -195,6 +200,7 @@ export function stepNetwork(net, rng, minute) {
     // (Only if that node is still where the tip has been heading.)
     if (j >= 0 && net.nAlive[j] && Math.hypot(net.nx[j] - x, net.ny[j] - y) <= segLen + 0.5) {
       const fe = addEdge(net, tip.node, j, Math.hypot(net.nx[j] - x, net.ny[j] - y), minute);
+      net.nFuse[tip.node] = fe;
       setEdgeTiming(net, fe, t0, t1, tip.id);
       tip.dead = true;
       net.fusions++;
@@ -214,6 +220,7 @@ export function stepNetwork(net, rng, minute) {
     tip.segs++;
     const nd = addNode(net, px, py, tip.id, tip.segs, minute);
     const ne = addEdge(net, tip.node, nd, segLen, minute);
+    net.nIn[nd] = ne;
     setEdgeTiming(net, ne, t0, t1, tip.id);
     if (tip.lastEdge >= 0 && net.ea[tip.lastEdge] >= 0) net.eD[ne] = Math.max(D_NEW, net.eD[tip.lastEdge] * 0.85);
     tip.lastEdge = ne;
@@ -233,7 +240,8 @@ export function stepNetwork(net, rng, minute) {
       const p = (BRANCH_BASE + BRANCH_RICH * w.nutrient[pc] + (inFood ? BRANCH_FOOD : 0)) * fed;
       if (rng() < p) {
         const side = rng() < 0.5 ? -1 : 1;
-        addTip(net, nd, tip.ang + side * rng.range(0.5, 1.1), tip.eff);
+        const bt = addTip(net, nd, tip.ang + side * rng.range(0.5, 1.1), tip.eff);
+        planSegment(net, bt, px, py, rng);
         tip.lastBranch = tip.segs;
         active++;
       }
@@ -720,23 +728,101 @@ function chooseDirection(net, tip, x, y, rng) {
   return true;
 }
 
-// Settle the coming segment: if it would end next to another thread, it
-// heads straight for that thread's node and will fuse with it; otherwise
-// it's a normal segment. Decided now so what's drawn while it grows is
-// exactly where it ends up.
+// Settle the coming segment, so what's drawn while it grows is exactly
+// where it ends up:
+// - If it would cross another cord, the tip meets that cord: usually it
+//   grows to the cord's nearer point and fuses there (anastomosis), and
+//   stops; otherwise it turns to a way that doesn't cross, and fuses after
+//   all if there is none. Threads never pass through each other.
+// - If it would end right next to another thread, it heads for that
+//   thread's node and fuses with it.
+// - Otherwise it's a normal segment.
 function planSegment(net, tip, x, y, rng) {
   tip.fuseTo = -1;
   tip.segLen = SEG;
+  const w = net.world;
+  const end = (a) => [x + Math.cos(a) * SEG, y + Math.sin(a) * SEG];
+  let [px, py] = end(tip.ang);
+  const hit = findCrossing(net, tip, x, y, px, py);
+  if (hit) {
+    if (rng() >= CROSS_FUSE_CHANCE) {
+      // Try to turn aside instead, the smallest turn first.
+      for (const d of [0.22, -0.22, 0.45, -0.45, 0.7, -0.7]) {
+        const [qx, qy] = end(tip.ang + d);
+        if (passable(w, qx, qy) && !findCrossing(net, tip, x, y, qx, qy)) {
+          tip.ang += d;
+          [px, py] = [qx, qy];
+          return planNear(net, tip, x, y, px, py, rng);
+        }
+      }
+    }
+    return fuseWith(net, tip, x, y, hit.j);
+  }
+  return planNear(net, tip, x, y, px, py, rng);
+}
+
+function planNear(net, tip, x, y, px, py, rng) {
   if (tip.segs < FUSE_MIN_SEGS) return;
-  const px = x + Math.cos(tip.ang) * SEG, py = y + Math.sin(tip.ang) * SEG;
   const j = findFusion(net, tip, px, py);
-  if (j < 0 || rng() >= FUSE_CHANCE) return;
+  if (j >= 0 && rng() < FUSE_CHANCE) fuseWith(net, tip, x, y, j);
+}
+
+function fuseWith(net, tip, x, y, j) {
+  // If the way to it crosses another cord first, meet that one instead.
+  for (let k = 0; k < 3; k++) {
+    const hit = findCrossing(net, tip, x, y, net.nx[j], net.ny[j], j);
+    if (!hit || hit.j === j) break;
+    j = hit.j;
+  }
   const dx = net.nx[j] - x, dy = net.ny[j] - y;
   const L = Math.hypot(dx, dy);
   if (L < 0.5) return;
   tip.fuseTo = j;
   tip.ang = Math.atan2(dy, dx);
   tip.segLen = L;
+}
+
+// The first cord the segment (x, y) -> (px, py) would cross, as the cord's
+// end nearer the crossing ({ j }); null if none. Looks at the cords that
+// grew to nearby nodes.
+function findCrossing(net, tip, x, y, px, py, skip = -1) {
+  const pad = SEG + 2;
+  const gx0 = Math.max(0, ((Math.min(x, px) - pad) / CELL) | 0), gx1 = Math.min(GW - 1, ((Math.max(x, px) + pad) / CELL) | 0);
+  const gy0 = Math.max(0, ((Math.min(y, py) - pad) / CELL) | 0), gy1 = Math.min(GH - 1, ((Math.max(y, py) + pad) / CELL) | 0);
+  const rx = px - x, ry = py - y;
+  let best = null, bestT = 1;
+  for (let gy = gy0; gy <= gy1; gy++) {
+    for (let gx = gx0; gx <= gx1; gx++) {
+      for (let n = net.head[gy * GW + gx]; n !== -1; n = net.next[n]) {
+        if (!net.nAlive[n]) continue;
+        // Another tip's segment, still growing from n.
+        const ot = net.tipAt && net.tipAt.get(n);
+        if (ot && ot !== tip && !ot.dead && n !== tip.node && n !== skip) {
+          const L = ot.segLen || SEG, sx = Math.cos(ot.ang) * L, sy = Math.sin(ot.ang) * L;
+          const den = rx * sy - ry * sx;
+          if (Math.abs(den) > 1e-9) {
+            const t = ((net.nx[n] - x) * sy - (net.ny[n] - y) * sx) / den;
+            const u = ((net.nx[n] - x) * ry - (net.ny[n] - y) * rx) / den;
+            if (t > 0 && t < bestT && u >= 0 && u <= 1) { bestT = t; best = { j: n }; }
+          }
+        }
+        for (const e of [net.nIn[n], net.nFuse[n]]) {
+          if (e < 0 || net.ea[e] < 0) continue;
+          const a = net.ea[e], b = net.eb[e];
+          if (a === tip.node || b === tip.node || a === skip || b === skip) continue;
+          const ax = net.nx[a], ay = net.ny[a], sx = net.nx[b] - ax, sy = net.ny[b] - ay;
+          const den = rx * sy - ry * sx;
+          if (Math.abs(den) < 1e-9) continue;
+          const t = ((ax - x) * sy - (ay - y) * sx) / den;
+          const u = ((ax - x) * ry - (ay - y) * rx) / den;
+          if (t <= 0 || t >= bestT || u < 0 || u > 1) continue;
+          bestT = t;
+          best = { j: u < 0.5 ? a : b };
+        }
+      }
+    }
+  }
+  return best;
 }
 
 function setEdgeTiming(net, e, t0, t1, owner) {
@@ -751,6 +837,7 @@ function addTip(net, node, ang, eff = 1) {
     node, ang, acc: 0, rate: 0, segStart: net.minute, segs: 0, lastBranch: 0, blocked: 0, eff, lastEdge: -1, spent: 0,
     dormant: false, starved: false, dead: false,
   });
+  return net.tips[net.tips.length - 1];
 }
 
 function addNode(net, x, y, owner, seq, minute) {
@@ -758,7 +845,7 @@ function addNode(net, x, y, owner, seq, minute) {
   const i = net.nodeCount++;
   net.nx[i] = x; net.ny[i] = y;
   net.nOwner[i] = owner; net.nSeq[i] = seq; net.nBorn[i] = minute;
-  net.nDeg[i] = 0; net.nAlive[i] = 1;
+  net.nDeg[i] = 0; net.nAlive[i] = 1; net.nIn[i] = -1; net.nFuse[i] = -1;
   const c = cellAt(x, y);
   net.next[i] = net.head[c];
   net.head[c] = i;
@@ -818,6 +905,10 @@ function compactEdges(net) {
   net.edgeCount = k;
   net.deadEdges = 0;
   for (const t of net.tips) t.lastEdge = t.lastEdge >= 0 ? remapE[t.lastEdge] : -1;
+  for (let i = 0; i < net.nodeCount; i++) {
+    net.nIn[i] = net.nIn[i] >= 0 ? remapE[net.nIn[i]] : -1;
+    net.nFuse[i] = net.nFuse[i] >= 0 ? remapE[net.nFuse[i]] : -1;
+  }
 }
 
 // Remove dead nodes, remapping edges and tips, and rebuild the hash.
@@ -831,7 +922,7 @@ function compactNodes(net) {
     if (k !== i) {
       net.nx[k] = net.nx[i]; net.ny[k] = net.ny[i];
       net.nOwner[k] = net.nOwner[i]; net.nSeq[k] = net.nSeq[i];
-      net.nBorn[k] = net.nBorn[i]; net.nDeg[k] = net.nDeg[i]; net.nAlive[k] = 1;
+      net.nBorn[k] = net.nBorn[i]; net.nDeg[k] = net.nDeg[i]; net.nAlive[k] = 1; net.nIn[k] = net.nIn[i]; net.nFuse[k] = net.nFuse[i];
     }
     k++;
   }
@@ -859,7 +950,7 @@ function compactNodes(net) {
 }
 
 function growNodes(net) {
-  for (const key of ['nx', 'ny', 'nOwner', 'nSeq', 'nBorn', 'nDeg', 'nAlive', 'next']) net[key] = grow(net[key]);
+  for (const key of ['nx', 'ny', 'nOwner', 'nSeq', 'nBorn', 'nDeg', 'nAlive', 'next', 'nIn', 'nFuse']) net[key] = grow(net[key]);
 }
 
 function growEdges(net) {
