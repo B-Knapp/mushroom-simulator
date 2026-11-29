@@ -59,6 +59,7 @@ const D_MIN = 0.3;           // floor thickness with no use
 const D_DIE = 0.4;          // a dead-end cord thinner than this (and old enough) dies
 const D_DIE_INNER = 0.38;   // a cord between two living parts dies only this thin
 const RETRACT_PER_STEP = 4; // cords a dead branch loses per slow step
+const SETTLE_SPAN = 2;       // columns either side a settling column moves with
 const SPENT_THIN = 6;        // how much faster cords thin in used-up food
 const RECYCLE = 0.2;        // share of a dying cord's biomass recovered
 const D_MAX = 4.0;
@@ -532,22 +533,32 @@ export function decaySnapshot(net) {
   const eaten = new Uint8Array(GW * GH);
   const colon = new Uint8Array(GW * GH);
   const crumbled = Uint8Array.from(w.crumbled);
+  // Where the settling surface of food above the ground is, per column (world
+  // y), so it can be drawn as a smooth line; -1 where there is none.
+  const tops = new Float32Array(GW).fill(-1);
+  for (let fid = 0; fid < w.foods.length; fid++) {
+    for (const gx of aboveCols(net, fid).keys()) {
+      const st = settleLevel(net, gx, fid);
+      tops[gx] = (st.first + st.level) * CELL;
+    }
+  }
   for (const f of w.foods) {
     for (const i of f.cells) {
       eaten[i] = Math.round(255 * (1 - Math.max(0, w.cellStock[i]) / f.perCell));
       colon[i] = net.density[i] > 0 ? 255 : 0;
     }
   }
-  return { eaten, colon, crumbled };
+  return { eaten, colon, crumbled, tops };
 }
 
 // --- Helpers ---------------------------------------------------------------------------
 
 // Food that has rotted past its crumbling point falls away. Below the soil
 // it goes cell by cell (the soil shows through). Above it (a leaf pile, the
-// log) the heap settles as it rots: each column loses height from the top
-// in proportion to how much of the whole column has been eaten, wherever
-// that was, so nothing is ever left floating. What falls away is open air.
+// log) the heap settles as it rots: it loses height from the top, never
+// leaving anything floating. Wood is one piece, so a column settles with
+// its neighbours: its level is the share eaten across nearby columns,
+// times its height. What falls away is open air.
 function crumbleCell(net, c) {
   const w = net.world;
   const fid = w.food[c];
@@ -557,22 +568,56 @@ function crumbleCell(net, c) {
     if (1 - w.cellStock[c] / w.foods[fid].perCell > w.crumble[c]) w.crumbled[c] = 1;
     return;
   }
-  // The column of this food above the ground, top to bottom.
-  const col = [];
-  for (let y = 0; y < w.ground[gx]; y++) if (w.food[y * GW + gx] === fid) col.push(y * GW + gx);
-  const n = col.length, per = w.foods[fid].perCell;
-  let left = 0;
-  for (const k of col) left += Math.max(0, w.cellStock[k]);
-  const eaten = 1 - left / (n * per);
-  for (let r = 0; r < n; r++) {
-    const k = col[r];
+  for (let x = gx - SETTLE_SPAN; x <= gx + SETTLE_SPAN; x++) settleColumn(net, x, fid);
+}
+
+// How far the above-ground part of food fid has settled in column gx, in
+// cells from its top (fractional); first: its top row; n: its height.
+function settleLevel(net, gx, fid) {
+  const w = net.world;
+  const col = aboveCols(net, fid).get(gx);
+  if (!col) return null;
+  let eatenSum = 0, cells = 0;
+  for (let x = gx - SETTLE_SPAN; x <= gx + SETTLE_SPAN; x++) {
+    const o = aboveCols(net, fid).get(x);
+    if (!o) continue;
+    for (const k of o.cells) { eatenSum += 1 - Math.max(0, w.cellStock[k]) / w.foods[fid].perCell; cells++; }
+  }
+  return { first: col.first, n: col.cells.length, cells: col.cells, level: (eatenSum / cells) * col.cells.length };
+}
+
+function settleColumn(net, gx, fid) {
+  const s = settleLevel(net, gx, fid);
+  if (!s) return;
+  const w = net.world;
+  // A cell is gone once the settling surface has passed its middle.
+  for (let r = 0; r < s.n && r + 0.5 < s.level; r++) {
+    const k = s.cells[r];
     if (w.crumbled[k]) continue;
-    // Ragged edge: each cell goes at its own point within its share.
-    if (eaten <= (r + (w.crumble[k] - 0.4) / 0.45) / n) break;
     w.crumbled[k] = 1;
     w.gone[k] = 1;
     net.goneDirty = true;
   }
+}
+
+// Columns of food fid above the ground: gx -> { first row, cells top to bottom }.
+function aboveCols(net, fid) {
+  net.aboveCols = net.aboveCols || new Map();
+  let m = net.aboveCols.get(fid);
+  if (m) return m;
+  const w = net.world;
+  m = new Map();
+  for (const c of w.foods[fid].cells) {
+    const gx = c % GW, gy = (c / GW) | 0;
+    if (gy >= w.ground[gx]) continue;
+    if (!m.has(gx)) m.set(gx, { first: gy, cells: [] });
+    const o = m.get(gx);
+    o.cells.push(c);
+    o.first = Math.min(o.first, gy);
+  }
+  for (const o of m.values()) o.cells.sort((a, b) => a - b);
+  net.aboveCols.set(fid, m);
+  return m;
 }
 
 function storeCap(net) {

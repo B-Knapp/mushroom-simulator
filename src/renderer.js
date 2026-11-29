@@ -35,14 +35,15 @@ export class Renderer {
     this.foodLayer = baked.food;
     this.overlays.setWorld(world, baked.food);
     this.network.setWorld(world);
-    // The open air above the ground (the only part that night darkens):
-    // down to the first non-air cell in each column.
+    // What's above the soil (the only part that night darkens).
     const sky = new Path2D();
     sky.moveTo(0, 0);
     for (let gx = 0; gx < GW; gx++) {
       let gy = 0;
-      const t = world.cellType;
-      while (gy < t.length / GW && t[gy * GW + gx] === AIR) gy++;
+      // Down to the soil: open air, and food heaped above the ground (the
+      // log, leaf piles), which also sits out in the night.
+      const t = world.cellType, f = world.food;
+      while (gy < t.length / GW && (t[gy * GW + gx] === AIR || (f[gy * GW + gx] !== -1 && gy < world.ground[gx]))) gy++;
       sky.lineTo(gx * CELL, gy * CELL);
       sky.lineTo((gx + 1) * CELL, gy * CELL);
     }
@@ -61,8 +62,8 @@ export class Renderer {
     this.network.set(snap, performance.now());
   }
 
-  updateDecay(eaten, colon, crumbled) {
-    this.overlays.updateDecay(eaten, colon, crumbled);
+  updateDecay(eaten, colon, crumbled, tops) {
+    this.overlays.updateDecay(eaten, colon, crumbled, tops);
   }
 
   updateGrids(moisture, nutrient) {

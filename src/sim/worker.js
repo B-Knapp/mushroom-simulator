@@ -108,7 +108,7 @@ function sendNetwork(s) {
   if (hour !== s.decayHour) {
     s.decayHour = hour;
     const d = decaySnapshot(s.net);
-    postMessage({ type: 'decay', seed: s.seed, ...d }, [d.eaten.buffer, d.colon.buffer, d.crumbled.buffer]);
+    postMessage({ type: 'decay', seed: s.seed, ...d }, [d.eaten.buffer, d.colon.buffer, d.crumbled.buffer, d.tops.buffer]);
   }
 }
 

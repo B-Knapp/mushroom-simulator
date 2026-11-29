@@ -76,7 +76,7 @@ export class FoodLayer {
   }
 
   // eaten: per-cell 0..255; holes/bleach: grid-size canvases (or null).
-  render(eaten, holes, bleach, crumble, crumbled) {
+  render(eaten, holes, bleach, crumble, crumbled, tops) {
     const c = this.ctx;
     c.globalCompositeOperation = 'copy';
     c.drawImage(this.wood, 0, 0, WORLD_W, WORLD_H);
@@ -87,8 +87,24 @@ export class FoodLayer {
       c.drawImage(holes, 0, 0, WORLD_W, WORLD_H);
       c.globalCompositeOperation = 'source-over';
     }
+    // Food above the ground (the log, leaf piles) is cut along its settling
+    // surface: a line through each column's settled height. Columns just
+    // past the end of a heap take their neighbour's height, so the paint
+    // that reaches beyond its cells (rounded ends, shadow) goes with it.
+    const topAt = tops ? surfaceLine(tops) : null;
+    if (topAt) {
+      c.globalCompositeOperation = 'destination-out';
+      c.beginPath();
+      c.moveTo(0, 0);
+      for (let gx = 0; gx <= GW; gx++) c.lineTo(gx * CELL, Math.max(0, topAt(gx * CELL)));
+      c.lineTo(WORLD_W, 0);
+      c.closePath();
+      c.fill();
+      c.globalCompositeOperation = 'source-over';
+    }
     for (const L of this.leaves) {
-      if (crumbled ? crumbled[L.cell] : eaten && eaten[L.cell] / 255 > crumble[L.cell]) continue;
+      if (topAt && L.y < topAt(L.x)) continue;
+      if (!topAt && (crumbled ? crumbled[L.cell] : eaten && eaten[L.cell] / 255 > crumble[L.cell])) continue;
       drawLeafP(c, L);
     }
     if (bleach) {
@@ -97,6 +113,31 @@ export class FoodLayer {
       c.globalCompositeOperation = 'source-over';
     }
   }
+}
+
+// Settling surface per world x, interpolated between column centres; 0 (no
+// cut) away from food above the ground.
+function surfaceLine(tops) {
+  const t = Float32Array.from(tops);
+  // Extend each heap two columns past its ends.
+  for (let pass = 0; pass < 2; pass++) {
+    const src = Float32Array.from(t);
+    for (let gx = 0; gx < GW; gx++) {
+      if (src[gx] >= 0) continue;
+      const l = gx > 0 ? src[gx - 1] : -1, r = gx < GW - 1 ? src[gx + 1] : -1;
+      if (l >= 0 || r >= 0) t[gx] = Math.max(l, r);
+    }
+  }
+  return (x) => {
+    const f = x / CELL - 0.5;
+    const g0 = Math.max(0, Math.min(GW - 1, Math.floor(f))), g1 = Math.min(GW - 1, g0 + 1);
+    const a = t[g0], b = t[g1];
+    if (a < 0 && b < 0) return 0;
+    if (a < 0) return b;
+    if (b < 0) return a;
+    const u = Math.max(0, Math.min(1, f - g0));
+    return a + (b - a) * u;
+  };
 }
 
 // --- Above ground ---------------------------------------------------------------

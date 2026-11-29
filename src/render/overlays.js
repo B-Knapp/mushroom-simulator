@@ -17,6 +17,7 @@ export class Overlays {
 
   setWorld(w, foodLayer) {
     this.grid = w.grid;
+    this.ground = w.ground;
     this.cellType = w.cellType;
     this.food = w.food;
     this.foodLayer = foodLayer;
@@ -28,7 +29,7 @@ export class Overlays {
 
   // Colonized food bleaches pale (as wood-rotting fungi do), then crumbles
   // away as it's eaten. Redrawn at most about once a second.
-  updateDecay(eaten, colon, crumbled) {
+  updateDecay(eaten, colon, crumbled, tops) {
     if (!this.food || !this.foodLayer) return;
     const now = performance.now();
     if (now - this.lastDecayT < 900) return;
@@ -43,32 +44,16 @@ export class Overlays {
       const k = i * 4;
       if (food[i] === -1) { hd[k + 3] = 0; bd[k + 3] = 0; continue; }
       const e = eaten[i] / 255;
-      // Holes where the simulation says the food has crumbled away.
-      hd[k + 3] = crumbled ? (crumbled[i] ? 255 : 0) : (e > this.crumble[i] ? 255 : 0);
+      // Holes where the simulation says buried food has crumbled away (food
+      // above the ground is cut along its settling surface instead).
+      const above = tops && tops[i % this.grid.GW] >= 0 && ((i / this.grid.GW) | 0) < this.ground[i % this.grid.GW];
+      hd[k + 3] = above ? 0 : crumbled ? (crumbled[i] ? 255 : 0) : (e > this.crumble[i] ? 255 : 0);
       const a = (colon[i] ? 0.22 : 0) + 0.4 * Math.min(1, e * 1.6);
       bd[k] = 232; bd[k + 1] = 224; bd[k + 2] = 204; bd[k + 3] = Math.min(0.6, a) * 255;
     }
-    // The log is painted a little beyond its food cells (rounded ends, soft
-    // edges, its ground shadow). Where food has crumbled, clear that rim
-    // too, so no outline is left behind.
-    const { GW: gw, GH: gh } = this.grid;
-    for (let i = 0; i < food.length; i++) {
-      if (food[i] === -1 || hd[i * 4 + 3] === 0) continue;
-      const x = i % gw, y = (i / gw) | 0;
-      for (let dy = -2; dy <= 2; dy++) {
-        const yy = y + dy;
-        if (yy < 0 || yy >= gh) continue;
-        for (let dx = -2; dx <= 2; dx++) {
-          const xx = x + dx;
-          if (xx < 0 || xx >= gw) continue;
-          const j = yy * gw + xx;
-          if (food[j] === -1) hd[j * 4 + 3] = 255;
-        }
-      }
-    }
     this.holes.ctx.putImageData(this.holes.img, 0, 0);
     this.bleach.ctx.putImageData(this.bleach.img, 0, 0);
-    this.foodLayer.render(eaten, this.holes.canvas, this.bleach.canvas, this.crumble, crumbled);
+    this.foodLayer.render(eaten, this.holes.canvas, this.bleach.canvas, this.crumble, crumbled, tops);
   }
 
   // moisture, nutrient: Uint8Array (0..255) from the worker.
