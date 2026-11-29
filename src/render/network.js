@@ -23,8 +23,8 @@ import { CELL, GW } from '../config.js';
 import { WOOD } from '../soilTypes.js';
 
 const SEG = 6;
-const TIP_STRIDE = 9; // x, y, angle, progress, rate, idle, id, segment start, node
-const PL = 11;        // placed tip: p0, c1, c2, end (x,y each), angle, show, idle
+const TIP_STRIDE = 10; // x, y, angle, progress, rate, idle, id, segment start, node, segment length
+const PL = 12;        // placed tip: p0, c1, c2, end (x,y each), angle, show, idle, width bucket
 const WOBBLE = 0.7;   // largest bend at a cord's end (radians, full range)
 const BUCKETS = [
   // Young cords are barely more than a single hypha; only well-used ones
@@ -333,7 +333,10 @@ export class NetworkView {
       let q = P;
       if (t1[e] > T) {
         // Still growing on screen: the first part of its final curve.
-        const u = t1[e] > t0[e] ? (T - t0[e]) / (t1[e] - t0[e]) : 1;
+        let u = t1[e] > t0[e] ? (T - t0[e]) / (t1[e] - t0[e]) : 1;
+        // Never shorter than this tip's growing end was last drawn.
+        const sl = this.stemLen && this.stemLen.get(own[e]);
+        if (sl && Math.abs(sl[0] - t0[e]) < 0.01 && sl[2] > 0) u = Math.max(u, Math.min(1, sl[1] / sl[2]));
         q = splitCubic(P, u);
         if (own[e] > 0) this.fronts.set(own[e], [q[6], q[7], Math.atan2(q[7] - q[5], q[6] - q[4])]);
       }
@@ -380,6 +383,7 @@ export class NetworkView {
     const P = new Float32Array(8);
     for (let k = 0, i = 0; i < t.length; i += TIP_STRIDE, k += PL) {
       const x = t[i], y = t[i + 1], ang = t[i + 2], acc = t[i + 3], rate = t[i + 4], s = t[i + 7], node = t[i + 8];
+      const L = t[i + 9] || SEG;
       out[k + 10] = t[i + 5];
       if (T < s) {
         const f = this.fronts.get(t[i + 6]);
@@ -388,21 +392,27 @@ export class NetworkView {
         continue;
       }
       let ext = T <= M ? (M > s ? acc * (T - s) / (M - s) : 0) : acc + rate * (T - M) / 60;
-      ext = Math.max(0, Math.min(SEG, ext));
+      ext = Math.max(0, Math.min(L, ext));
       const pv = prev.get(t[i + 6]);
       if (pv && pv[0] === s && pv[1] > ext) ext = pv[1];
-      cur.set(t[i + 6], [s, ext]);
+      cur.set(t[i + 6], [s, ext, L]);
       // The segment's final curve, exactly as set() will build it.
       const dx = Math.cos(ang), dy = Math.sin(ang);
-      const bx = x + dx * SEG, by = y + dy * SEG;
+      const bx = x + dx * L, by = y + dy * L;
       const p = this.inEdge && node < this.inEdge.length ? this.inEdge[node] : -1;
       const ix = p >= 0 ? this.tout[p * 2] : dx, iy = p >= 0 ? this.tout[p * 2 + 1] : dy;
       const [ox, oy] = endDir(x, y, bx - x, by - y);
-      P[0] = x; P[1] = y; P[2] = x + ix * SEG / 3; P[3] = y + iy * SEG / 3;
-      P[4] = bx - ox * SEG / 3; P[5] = by - oy * SEG / 3; P[6] = bx; P[7] = by;
-      const q = splitCubic(P, ext / SEG);
+      P[0] = x; P[1] = y; P[2] = x + ix * L / 3; P[3] = y + iy * L / 3;
+      P[4] = bx - ox * L / 3; P[5] = by - oy * L / 3; P[6] = bx; P[7] = by;
+      const q = splitCubic(P, ext / L);
       for (let c = 0; c < 8; c++) out[k + c] = q[c];
       out[k + 8] = ang; out[k + 9] = 1;
+      // Drawn at the thickness the finished cord will have: a new cord
+      // starts a little thinner than the one it grows from.
+      const d = p >= 0 ? Math.max(0.55, this.D[p] * 0.85) : 0.55;
+      let bk = 0;
+      while (d > BUCKETS[bk].maxD) bk++;
+      out[k + 11] = bk;
     }
     this.placed = out;
     this.stemLen = cur;
@@ -501,20 +511,26 @@ export class NetworkView {
     if (!P) return;
     const z = cam.zoom;
     const vx0 = cam.x - 20, vy0 = cam.y - 20, vx1 = cam.x + cam.vw / z + 20, vy1 = cam.y + cam.vh / z + 20;
-    const stem = new Path2D();
+    const stems = BUCKETS.map(() => null);
     for (let k = 0; k < P.length; k += PL) {
       if (P[k + 9] !== 1) continue;
       const ex = P[k + 6], ey = P[k + 7];
       if (ex < vx0 || ex > vx1 || ey < vy0 || ey > vy1) continue;
+      const b = P[k + 11];
+      const stem = stems[b] || (stems[b] = new Path2D());
       stem.moveTo(P[k], P[k + 1]);
       stem.bezierCurveTo(P[k + 2], P[k + 3], P[k + 4], P[k + 5], ex, ey);
     }
-    // Same look as the thinnest cords, so a finished segment looks the same.
+    // Same style as the finished cord it becomes, so nothing changes when
+    // it completes.
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = `rgba(236,226,206,${BUCKETS[0].a * 0.9})`;
-    ctx.lineWidth = Math.max(BUCKETS[0].w * 0.85, 0.3 / z);
-    ctx.stroke(stem);
+    for (let k = 0; k < BUCKETS.length; k++) {
+      if (!stems[k]) continue;
+      ctx.strokeStyle = `rgba(236,226,206,${BUCKETS[k].a * 0.9})`;
+      ctx.lineWidth = Math.max(BUCKETS[k].w * 0.85, (0.3 + 0.07 * k) / z);
+      ctx.stroke(stems[k]);
+    }
   }
 
   // Resource view: tips simply extend as thin lines.

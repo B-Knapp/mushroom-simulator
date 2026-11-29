@@ -169,8 +169,9 @@ export function stepNetwork(net, rng, minute) {
     if (tip.rate === 0) continue;
 
     tip.acc += tip.rate * dtH;
-    if (tip.acc < SEG) continue;
-    tip.acc -= SEG;
+    const segLen = tip.segLen || SEG;
+    if (tip.acc < segLen) continue;
+    tip.acc -= segLen;
     // When, within this tick, the segment was actually finished.
     const t1 = minute - (tip.acc / tip.rate) * 60;
     const t0 = tip.segStart ?? t1;
@@ -178,30 +179,30 @@ export function stepNetwork(net, rng, minute) {
 
     // The direction was chosen when this segment started, so what's drawn
     // while it grows is where it ends up. (Re-choose if it's now blocked.)
-    let px = x + Math.cos(tip.ang) * SEG, py = y + Math.sin(tip.ang) * SEG;
-    if (!passable(w, px, py)) {
-      tip.acc = 0;
-      if (!chooseDirection(net, tip, x, y, rng) && ++tip.blocked > 6) tip.dead = true;
+    // Fusion with another thread (anastomosis), decided when the segment
+    // started: the tip has been growing straight at the node it joins.
+    const j = tip.fuseTo ?? -1;
+    if (j >= 0 && net.nAlive[j]) {
+      const fe = addEdge(net, tip.node, j, Math.hypot(net.nx[j] - x, net.ny[j] - y), minute);
+      setEdgeTiming(net, fe, t0, t1, tip.id);
+      tip.dead = true;
+      net.fusions++;
+      net.version++;
       continue;
     }
 
-    // Fusion with another thread (anastomosis).
-    if (tip.segs >= FUSE_MIN_SEGS) {
-      const j = findFusion(net, tip, px, py);
-      if (j >= 0 && rng() < FUSE_CHANCE) {
-        const fe = addEdge(net, tip.node, j, Math.hypot(net.nx[j] - x, net.ny[j] - y), minute);
-        setEdgeTiming(net, fe, t0, t1, tip.id);
-        tip.dead = true;
-        net.fusions++;
-        net.version++;
-        continue;
-      }
+    let px = x + Math.cos(tip.ang) * segLen, py = y + Math.sin(tip.ang) * segLen;
+    if (!passable(w, px, py)) {
+      tip.acc = 0;
+      if (!chooseDirection(net, tip, x, y, rng) && ++tip.blocked > 6) tip.dead = true;
+      planSegment(net, tip, x, y, rng);
+      continue;
     }
 
     // Extend. A new cord starts a little thinner than the one behind it.
     tip.segs++;
     const nd = addNode(net, px, py, tip.id, tip.segs, minute);
-    const ne = addEdge(net, tip.node, nd, SEG, minute);
+    const ne = addEdge(net, tip.node, nd, segLen, minute);
     setEdgeTiming(net, ne, t0, t1, tip.id);
     if (tip.lastEdge >= 0 && net.ea[tip.lastEdge] >= 0) net.eD[ne] = Math.max(D_NEW, net.eD[tip.lastEdge] * 0.85);
     tip.lastEdge = ne;
@@ -211,6 +212,7 @@ export function stepNetwork(net, rng, minute) {
     net.version++;
     // Pick the direction of the next segment now, sensing ahead.
     if (!chooseDirection(net, tip, px, py, rng)) tip.blocked++;
+    planSegment(net, tip, px, py, rng);
 
     // Branching: more where it's rich and the tip is well supplied.
     const pc = cellAt(px, py);
@@ -466,12 +468,12 @@ export function networkSnapshot(net) {
     edgeT0[k] = net.eT0[e]; edgeT1[k] = net.eT1[e]; edgeOwner[k] = net.eOwner[e];
   }
   // Tips: x, y, angle, progress (units), rate (units/hour), idle flag, id,
-  // segment start (minute), node.
+  // segment start (minute), node, segment length.
   const tipsArr = [];
   for (const t of net.tips) {
     if (t.dead) continue;
     // Idle flag only for tips stalled for a while (dry soil or no food).
-    tipsArr.push(net.nx[t.node], net.ny[t.node], t.ang, t.acc, t.rate || 0, (t.idleH || 0) > 6 ? 1 : 0, t.id, t.segStart ?? net.minute, t.node);
+    tipsArr.push(net.nx[t.node], net.ny[t.node], t.ang, t.acc, t.rate || 0, (t.idleH || 0) > 6 ? 1 : 0, t.id, t.segStart ?? net.minute, t.node, t.segLen || SEG);
   }
   return {
     nodeX: net.nx.slice(0, net.nodeCount),
@@ -612,6 +614,25 @@ function chooseDirection(net, tip, x, y, rng) {
   tip.blocked = 0;
   tip.ang = bestAng;
   return true;
+}
+
+// Settle the coming segment: if it would end next to another thread, it
+// heads straight for that thread's node and will fuse with it; otherwise
+// it's a normal segment. Decided now so what's drawn while it grows is
+// exactly where it ends up.
+function planSegment(net, tip, x, y, rng) {
+  tip.fuseTo = -1;
+  tip.segLen = SEG;
+  if (tip.segs < FUSE_MIN_SEGS) return;
+  const px = x + Math.cos(tip.ang) * SEG, py = y + Math.sin(tip.ang) * SEG;
+  const j = findFusion(net, tip, px, py);
+  if (j < 0 || rng() >= FUSE_CHANCE) return;
+  const dx = net.nx[j] - x, dy = net.ny[j] - y;
+  const L = Math.hypot(dx, dy);
+  if (L < 0.5) return;
+  tip.fuseTo = j;
+  tip.ang = Math.atan2(dy, dx);
+  tip.segLen = L;
 }
 
 function setEdgeTiming(net, e, t0, t1, owner) {
