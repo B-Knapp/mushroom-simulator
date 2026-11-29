@@ -19,6 +19,8 @@
 // cache are drawn live until the next one.
 
 import { HyphalMat } from './mat.js';
+import { CELL, GW } from '../config.js';
+import { WOOD } from '../soilTypes.js';
 
 const SEG = 6;
 const TIP_STRIDE = 8; // x, y, angle, progress, rate, idle, id, segment start
@@ -29,11 +31,12 @@ const BUCKETS = [
   { maxD: 0.95, w: 0.28, a: 0.34 },
   { maxD: 1.2, w: 0.45, a: 0.46 },
   { maxD: 1.5, w: 0.7, a: 0.6 },
-  { maxD: 1.9, w: 1.0, a: 0.72 },
-  { maxD: 2.4, w: 1.3, a: 0.8 },
-  { maxD: 3.0, w: 1.6, a: 0.86 },
-  { maxD: 3.5, w: 1.95, a: 0.9 },
-  { maxD: Infinity, w: 2.3, a: 0.93 },
+  // Thick cords stay a little translucent (a bright core is added on top).
+  { maxD: 1.9, w: 1.0, a: 0.66 },
+  { maxD: 2.4, w: 1.3, a: 0.7 },
+  { maxD: 3.0, w: 1.6, a: 0.73 },
+  { maxD: 3.5, w: 1.95, a: 0.75 },
+  { maxD: Infinity, w: 2.3, a: 0.77 },
 ];
 const CACHE_MS = 66;
 const FLOW_GROUPS = 4;     // glow brightness levels
@@ -70,11 +73,17 @@ export class NetworkView {
     this.fronts = null;
     this.stemLen = null;
     this.matT = -Infinity;
+    this.refreshT = undefined;
     if (this.mat) this.mat.clear();
     this.dirty = true;
     // Nothing from the previous world may linger in the glow.
     this.routeGlow.width = 0;
     this.glow.getContext('2d').clearRect(0, 0, this.glow.width, this.glow.height);
+  }
+
+  setWorld(world) {
+    this.world = world;
+    this.mat.setWorld(world);
   }
 
   set(snap, now) {
@@ -132,6 +141,17 @@ export class NetworkView {
       mid[e * 2 + 1] = (ay + by) / 2 + (bx - ax) / len * off;
     }
     this.mid = mid;
+    this.ea = a;
+    this.eb = b;
+    // Which nodes are inside the log (wood above the ground).
+    if (this.world) {
+      const t = this.world.type, wn = new Uint8Array(x.length);
+      for (let i = 0; i < x.length; i++) {
+        const c = Math.floor(y[i] / CELL) * GW + Math.floor(x[i] / CELL);
+        wn[i] = t[c] === WOOD ? 1 : 0;
+      }
+      this.woodNode = wn;
+    }
     this.segs = segs;
     this.bucket = bucket;
     this.joints = buildJoints(x.length, a, b, n);
@@ -213,6 +233,18 @@ export class NetworkView {
     for (let e = 0; e < this.edgeCount; e++) if (t1[e] > this.matT && t1[e] <= T) list.push(e);
     this.matT = T;
     this.mat.deposit(list, this.segs, this.D, this.mid);
+    // Living cords keep sprouting a few fresh hyphae, so busy cords stay
+    // fuzzy while abandoned ones fade to bare strands and die back.
+    if (this.refreshT === undefined) this.refreshT = T;
+    if (T - this.refreshT >= 360) {
+      const share = Math.min(0.5, (T - this.refreshT) / 1440 * 0.25);
+      this.refreshT = T;
+      const old = [], bk = this.bucket;
+      for (let e = 0; e < this.edgeCount; e++) {
+        if (bk[e] >= 2 && hash01(e * 7919 + ((T / 360) | 0) * 104729) < share * (bk[e] / 8)) old.push(e);
+      }
+      this.mat.deposit(old, this.segs, this.D, this.mid, 0.35);
+    }
     this.mat.age(this.simT);
   }
 
@@ -352,23 +384,41 @@ export class NetworkView {
     // through the node, so cords bend instead of zigzagging.
     const J = this.joints;
     const done = (e) => !t1 || t1[e] <= T;
-    const MID = this.mid;
-    const mid = (e, k) => MID[e * 2 + k];
+    // Curves leave each cord's middle along the cord's own direction, so
+    // neighbouring pieces meet without a kink. Cords inside the log go in a
+    // separate, fainter set: they're inside the wood.
+    const MID = this.mid, EA = this.ea;
+    const wood = this.woodNode;
+    const pathsIn = BUCKETS.map(() => new Path2D());
+    this.pathsIn = pathsIn;
+    // Unit direction along cord e, pointing from its middle toward node v,
+    // scaled by a third of that half's length.
+    const handle = (e, v) => {
+      const dx = sg[e * 4 + 2] - sg[e * 4], dy = sg[e * 4 + 3] - sg[e * 4 + 1];
+      const len = Math.hypot(dx, dy) || 1;
+      const s = (EA[e] === v ? -1 : 1) * 0.35 * 0.5;
+      return [dx * s, dy * s, len];
+    };
     for (let j = 0; j < J.length; j += 3) {
       const v = J[j], e1 = J[j + 1], e2 = J[j + 2];
       const vx = this.nodeX[v], vy = this.nodeY[v];
       if (vx < x0 || vx > x1 || vy < y0 || vy > y1) continue;
+      const set = wood && wood[v] ? pathsIn : paths;
       if (e2 >= 0 && done(e1) && done(e2)) {
-        const p = paths[Math.max(bk[e1], bk[e2])];
-        p.moveTo(mid(e1, 0), mid(e1, 1));
-        p.quadraticCurveTo(vx, vy, mid(e2, 0), mid(e2, 1));
+        const p = set[Math.max(bk[e1], bk[e2])];
+        const m1x = MID[e1 * 2], m1y = MID[e1 * 2 + 1], m2x = MID[e2 * 2], m2y = MID[e2 * 2 + 1];
+        const [h1x, h1y] = handle(e1, v), [h2x, h2y] = handle(e2, v);
+        p.moveTo(m1x, m1y);
+        p.bezierCurveTo(m1x + h1x, m1y + h1y, m2x + h2x, m2y + h2y, m2x, m2y);
         continue;
       }
       for (const e of e2 >= 0 ? [e1, e2] : [e1]) {
         if (!done(e)) continue;
-        const p = paths[bk[e]];
+        const p = set[bk[e]];
+        const mx = MID[e * 2], my = MID[e * 2 + 1];
+        const [hx, hy] = handle(e, v);
         p.moveTo(vx, vy);
-        p.lineTo(mid(e, 0), mid(e, 1));
+        p.bezierCurveTo(vx + (mx - vx) * 0.35, vy + (my - vy) * 0.35, mx + hx, my + hy, mx, my);
       }
     }
 
@@ -405,9 +455,18 @@ export class NetworkView {
     c.lineJoin = 'round';
     for (let k = 0; k < BUCKETS.length; k++) {
       const b = BUCKETS[k];
-      c.strokeStyle = `rgba(242,234,218,${b.a * 0.9})`;
-      c.lineWidth = Math.max(b.w * 0.85, (0.3 + 0.07 * k) / cam.zoom);
+      const w = Math.max(b.w * 0.85, (0.3 + 0.07 * k) / cam.zoom);
+      c.strokeStyle = `rgba(236,226,206,${b.a * 0.9})`;
+      c.lineWidth = w;
       c.stroke(paths[k]);
+      c.strokeStyle = `rgba(236,226,206,${b.a * 0.35})`;
+      c.stroke(pathsIn[k]);
+      // Thick cords: a brighter strand down the middle gives them body.
+      if (k >= 4) {
+        c.strokeStyle = 'rgba(255,251,242,0.32)';
+        c.lineWidth = w * 0.35;
+        c.stroke(paths[k]);
+      }
     }
     this.dirty = false;
   }

@@ -531,6 +531,10 @@ function senseScore(net, x, y) {
   s -= 1.1 * SOIL[t].resist;
   s -= 0.35 * Math.min(6, net.density[c]);
   s -= 0.012 * Math.max(0, y / CELL - 40);
+  // The very skin of the soil, right under open air, dries and gets light:
+  // tips steer a little below it instead of riding along the surface.
+  if (c >= GW && w.type[c - GW] === AIR) s -= 1.4;
+  else if (c >= 2 * GW && w.type[c - 2 * GW] === AIR) s -= 0.6;
   return s;
 }
 

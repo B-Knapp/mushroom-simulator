@@ -33,6 +33,7 @@ export class Renderer {
     this.base = baked.base;
     this.foodLayer = baked.food;
     this.overlays.setWorld(world, baked.food);
+    this.network.setWorld(world);
   }
 
   clearWorld() {

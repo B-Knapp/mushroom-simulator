@@ -7,7 +7,8 @@
 // die and are reabsorbed), so it marks where the colony has been recently
 // rather than forever.
 
-import { WORLD_W, WORLD_H } from '../config.js';
+import { WORLD_W, WORLD_H, CELL as GCELL, GW, GH } from '../config.js';
+import { AIR, ROCK, WOOD } from '../soilTypes.js';
 
 const RES = 2;               // mat pixels per world unit
 const HALF_LIFE_MIN = 15 * 1440; // the mat halves in 15 simulated days
@@ -27,6 +28,17 @@ export class HyphalMat {
     this.live = 0;
     this.clock = 0;
     this.cover = new Float32Array(Math.ceil(WORLD_W / CELL) * Math.ceil(WORLD_H / CELL));
+  }
+
+  setWorld(world) {
+    this.type = world.type;
+  }
+
+  // Soil type under a point (AIR outside the world).
+  typeAt(x, y) {
+    const gx = Math.floor(x / GCELL), gy = Math.floor(y / GCELL);
+    if (gx < 0 || gy < 0 || gx >= GW || gy >= GH || !this.type) return AIR;
+    return this.type[gy * GW + gx];
   }
 
   clear() {
@@ -52,7 +64,7 @@ export class HyphalMat {
   // Lay down hyphae around the given cords (segs: x0,y0,x1,y1 per cord;
   // mid: the wobbled middle of each cord). The hairs don't appear at once:
   // they're queued and grow outward over a couple of seconds (see grow).
-  deposit(list, segs, D, mid) {
+  deposit(list, segs, D, mid, scale = 1) {
     if (!list.length) return;
     this.ensure();
     const pts = [], cls = [], delay = [];
@@ -73,7 +85,9 @@ export class HyphalMat {
       const room = Math.max(0, 1 - (this.cover[ci] || 0) / FULL);
       if (ci >= 0 && ci < this.cover.length) this.cover[ci] += 1;
       const base = 10 + Math.min(10, (D ? D[e] : 0.5) * 4);
-      const n = Math.round(base * (0.2 + r() * 1.6) * room);
+      // Inside the log the mycelium is hidden in the wood: only a little shows.
+      const inWood = this.typeAt(mx, my) === WOOD;
+      const n = Math.round(base * (0.2 + r() * 1.6) * room * (inWood ? 0.15 : 1) * scale);
 
       // A fibre running along the cord.
       if (room > 0.1) {
@@ -94,6 +108,9 @@ export class HyphalMat {
           x += Math.cos(a) * L / 3; y += Math.sin(a) * L / 3;
           pts.push(x, y);
         }
+        // Hyphae don't grow out into open air or through stone.
+        const te = this.typeAt(x, y), tm = this.typeAt(pts[pts.length - 6], pts[pts.length - 5]);
+        if (te === AIR || te === ROCK || tm === AIR) { pts.length -= 8; continue; }
         cls.push(r() < 0.3 ? 1 : 0);
         delay.push(r() * 0.6);
         // Some hairs branch.
@@ -107,6 +124,7 @@ export class HyphalMat {
             bx2 += Math.cos(a2) * L2 / 3; by2 += Math.sin(a2) * L2 / 3;
             pts.push(bx2, by2);
           }
+          if (this.typeAt(bx2, by2) === AIR) { pts.length -= 8; continue; }
           cls.push(0); delay.push(0.4 + r() * 0.5);
         }
       }
