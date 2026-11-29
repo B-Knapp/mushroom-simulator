@@ -56,7 +56,10 @@ const RES0 = 500;            // route resistance at which a tip grows at half sp
 const UNREACHED_EFF = 0.3;   // growth efficiency of tips cut off from food
 const D_NEW = 0.55;          // thickness of a new cord
 const D_MIN = 0.3;           // floor thickness with no use
-const D_DIE = 0.4;           // cords thinner than this (and old enough) die
+const D_DIE = 0.4;          // a dead-end cord thinner than this (and old enough) dies
+const D_DIE_INNER = 0.38;   // a cord between two living parts dies only this thin
+const RETRACT_PER_STEP = 4; // cords a dead branch loses per slow step
+const RECYCLE = 0.2;        // share of a dying cord's biomass recovered
 const D_MAX = 4.0;
 const D_GAIN = 2.2;          // target thickness = D_MIN + D_GAIN * sqrt(flow per hour)
 const THICKEN = 0.06;        // per hour, toward a thicker target
@@ -104,7 +107,8 @@ export function createNetwork(world) {
     slowSteps: 0,
     version: 0,
     minute: 0,
-    // Cords that died since the last snapshot: x0, y0, x1, y1, thickness.
+    // Cords that died since the last snapshot: attached end x, y, free end
+    // x, y, and 1 if it was attached at neither end.
     dying: [],
   };
 }
@@ -358,14 +362,37 @@ function upkeepAndAdapt(net, minute) {
   const starving = cost > net.pool;
   net.pool = Math.max(0, net.pool - cost);
 
+  const { eb, nDeg } = net;
+  const doomed = [];
   for (let e = 0; e < net.edgeCount; e++) {
     if (ea[e] < 0) continue;
     // Thickness follows use.
     const target = Math.min(D_MAX, D_MIN + D_GAIN * Math.sqrt(Math.abs(eQ[e])));
     eD[e] += (target - eD[e]) * Math.min(1, (target > eD[e] ? THICKEN : THIN) * SLOW_H);
     if (starving) eD[e] *= 1 - 0.02 * SLOW_H;
-    // Unused, thin, old cords die.
-    if (eD[e] < D_DIE && minute - eBorn[e] > GRACE_H * 60) killEdge(net, e);
+    // Unused, thin, old cords die back from their free ends: one cord per
+    // branch end per step, so a dead branch retracts tip-first. A thin cord
+    // between two living parts only goes once it has wasted further.
+    if (minute - eBorn[e] <= GRACE_H * 60) continue;
+    if (eD[e] < D_DIE) doomed.push(e);
+  }
+  // Retreat a few cords per step from each free end (a few units an hour).
+  for (let round = 0; round < RETRACT_PER_STEP && doomed.length; round++) {
+    const keep = [];
+    const kill = [];
+    for (const e of doomed) {
+      if (ea[e] < 0) continue;
+      const deadEnd = nDeg[ea[e]] === 1 || nDeg[eb[e]] === 1;
+      if (deadEnd || eD[e] < D_DIE_INNER) kill.push(e); else keep.push(e);
+    }
+    for (const e of kill) {
+      if (ea[e] < 0) continue;
+      // Retracting hyphae are broken down and part of them recycled.
+      net.pool += RECYCLE * SEG_COST * eLen[e] / SEG;
+      killEdge(net, e);
+    }
+    doomed.length = 0;
+    doomed.push(...keep);
   }
 }
 
@@ -438,12 +465,13 @@ export function networkSnapshot(net) {
     edgeD[k] = net.eD[e]; edgeQ[k] = net.eQ[e];
     edgeT0[k] = net.eT0[e]; edgeT1[k] = net.eT1[e]; edgeOwner[k] = net.eOwner[e];
   }
-  // Tips: x, y, angle, progress (units), rate (units/hour), idle flag, id, segment start (minute).
+  // Tips: x, y, angle, progress (units), rate (units/hour), idle flag, id,
+  // segment start (minute), node.
   const tipsArr = [];
   for (const t of net.tips) {
     if (t.dead) continue;
     // Idle flag only for tips stalled for a while (dry soil or no food).
-    tipsArr.push(net.nx[t.node], net.ny[t.node], t.ang, t.acc, t.rate || 0, (t.idleH || 0) > 6 ? 1 : 0, t.id, t.segStart ?? net.minute);
+    tipsArr.push(net.nx[t.node], net.ny[t.node], t.ang, t.acc, t.rate || 0, (t.idleH || 0) > 6 ? 1 : 0, t.id, t.segStart ?? net.minute, t.node);
   }
   return {
     nodeX: net.nx.slice(0, net.nodeCount),
@@ -625,12 +653,18 @@ function addEdge(net, a, b, len, minute) {
 
 function killEdge(net, e) {
   const a = net.ea[e], b = net.eb[e];
-  if (net.dying.length < 60000) net.dying.push(net.nx[a], net.ny[a], net.nx[b], net.ny[b], net.eD[e]);
   net.ea[e] = -1;
   net.deadEdges++;
   net.version++;
-  if (--net.nDeg[a] <= 0) killNode(net, a);
-  if (--net.nDeg[b] <= 0) killNode(net, b);
+  const da = --net.nDeg[a], db = --net.nDeg[b];
+  // Report the death, the end still attached to the network first (it
+  // retracts toward that end); free: 1 if it's attached at neither end.
+  if (net.dying.length < 60000) {
+    const [p, q] = da > 0 || db <= 0 ? [a, b] : [b, a];
+    net.dying.push(net.nx[p], net.ny[p], net.nx[q], net.ny[q], da <= 0 && db <= 0 ? 1 : 0);
+  }
+  if (da <= 0) killNode(net, a);
+  if (db <= 0) killNode(net, b);
 }
 
 function killNode(net, i) {

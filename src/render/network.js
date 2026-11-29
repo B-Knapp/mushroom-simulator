@@ -1,8 +1,13 @@
 // Draws the fungal network.
 //
 // Look: plain, smooth cream lines. Every line is a real cord in the
-// simulation; thickness and brightness follow its thickness there. Cords
-// meander a little and bend smoothly through their joints.
+// simulation; thickness and brightness follow its thickness there.
+//
+// Shape: each cord is a curve that leaves its start node in the direction
+// its parent cord arrived, and arrives at its end with a small fixed bend
+// of its own. Everything that decides the curve is known the moment the
+// cord starts growing, so a growing tip traces exactly the line it leaves
+// behind: nothing shifts when it finishes.
 //
 // Cords are cached in a screen-sized image (redrawn when the camera moves
 // or, at a limited rate, when the network changes). Growing tips are drawn
@@ -18,7 +23,9 @@ import { CELL, GW } from '../config.js';
 import { WOOD } from '../soilTypes.js';
 
 const SEG = 6;
-const TIP_STRIDE = 8; // x, y, angle, progress, rate, idle, id, segment start
+const TIP_STRIDE = 9; // x, y, angle, progress, rate, idle, id, segment start, node
+const PL = 11;        // placed tip: p0, c1, c2, end (x,y each), angle, show, idle
+const WOBBLE = 0.7;   // largest bend at a cord's end (radians, full range)
 const BUCKETS = [
   // Young cords are barely more than a single hypha; only well-used ones
   // become bright, thick ropes.
@@ -76,19 +83,29 @@ export class NetworkView {
       bucket[e] = k;
     }
 
-    // Each cord meanders: its middle is pushed sideways by a fixed amount
-    // (from its position, so it stays put between updates).
-    const mid = new Float32Array(n * 2);
+    // Curves. Each cord's end direction is its own direction bent by a
+    // fixed amount (from its start point); its start direction is the end
+    // direction of the cord that grew into its start node.
+    const inEdge = new Int32Array(x.length).fill(-1);
+    for (let e = 0; e < n; e++) if (inEdge[b[e]] < 0) inEdge[b[e]] = e;
+    const tout = new Float32Array(n * 2);
+    for (let e = 0; e < n; e++) {
+      const [ox, oy] = endDir(segs[e * 4], segs[e * 4 + 1], segs[e * 4 + 2] - segs[e * 4], segs[e * 4 + 3] - segs[e * 4 + 1]);
+      tout[e * 2] = ox; tout[e * 2 + 1] = oy;
+    }
+    const ctrl = new Float32Array(n * 4);
     for (let e = 0; e < n; e++) {
       const ax = segs[e * 4], ay = segs[e * 4 + 1], bx = segs[e * 4 + 2], by = segs[e * 4 + 3];
-      const len = Math.hypot(bx - ax, by - ay) || 1;
-      const off = (hash01(((ax * 7) | 0) * 92821 + ((ay * 7) | 0) * 68917 + ((bx * 7) | 0)) - 0.5) * Math.min(3.2, len * 0.55);
-      mid[e * 2] = (ax + bx) / 2 - (by - ay) / len * off;
-      mid[e * 2 + 1] = (ay + by) / 2 + (bx - ax) / len * off;
+      const L = Math.hypot(bx - ax, by - ay) || 1;
+      const p = inEdge[a[e]];
+      const ix = p >= 0 && p !== e ? tout[p * 2] : (bx - ax) / L;
+      const iy = p >= 0 && p !== e ? tout[p * 2 + 1] : (by - ay) / L;
+      ctrl[e * 4] = ax + ix * L / 3; ctrl[e * 4 + 1] = ay + iy * L / 3;
+      ctrl[e * 4 + 2] = bx - tout[e * 2] * L / 3; ctrl[e * 4 + 3] = by - tout[e * 2 + 1] * L / 3;
     }
-    this.mid = mid;
+    this.inEdge = inEdge;
     this.ea = a;
-    this.eb = b;
+    this.tout = tout;
     // Which nodes are inside the log (wood above the ground).
     if (this.world) {
       const t = this.world.type, wn = new Uint8Array(x.length);
@@ -107,9 +124,9 @@ export class NetworkView {
     }
     this.wither = wl;
     if (snap.dying && snap.dying.length) this.addDying(snap.dying, segs, n, snap.minute);
+    this.ctrl = ctrl;
     this.segs = segs;
     this.bucket = bucket;
-    this.joints = buildJoints(x.length, a, b, n);
     this.edgeCount = n;
     this.D = D;
     this.nodeX = x;
@@ -172,38 +189,44 @@ export class NetworkView {
 
   // --- Withering --------------------------------------------------------------------
 
-  // Cords that just died don't vanish: they shrink back toward the living
-  // network, breaking up and browning as they go. Within a dead branch the
-  // far end goes first, so the whole branch visibly retracts.
+  // Dead cords are what the simulation removed: it retracts a dead branch a
+  // few cords at a time from its free end, recycling part of them. Each
+  // removed cord is shown shrinking back along its own curve toward the end
+  // still attached, thinning and greying as it goes; within one step the
+  // outermost cord goes first.
   addDying(d, segs, n, minute) {
     const key = (x, y) => Math.round(x * 4) * 100000 + Math.round(y * 4);
-    const alive = new Set();
-    for (let e = 0; e < n; e++) {
-      alive.add(key(segs[e * 4], segs[e * 4 + 1]));
-      alive.add(key(segs[e * 4 + 2], segs[e * 4 + 3]));
+    // Find each dead cord's curve in the previous snapshot.
+    const prevSegs = this.segs, prevCtrl = this.ctrl, byStart = new Map();
+    if (prevSegs) {
+      for (let e = 0; e < this.edgeCount; e++) {
+        const k = key(prevSegs[e * 4], prevSegs[e * 4 + 1]);
+        if (!byStart.has(k)) byStart.set(k, []);
+        byStart.get(k).push(e);
+      }
     }
     const m = d.length / 5;
-    const ends = new Map(); // endpoint key -> dying cords touching it
+    const ends = new Map();
     const kA = new Float64Array(m), kB = new Float64Array(m);
     for (let i = 0; i < m; i++) {
       kA[i] = key(d[i * 5], d[i * 5 + 1]); kB[i] = key(d[i * 5 + 2], d[i * 5 + 3]);
       for (const k of [kA[i], kB[i]]) { if (!ends.has(k)) ends.set(k, []); ends.get(k).push(i); }
     }
-    // Walk outward from where dead cords meet the living network.
-    const depth = new Int32Array(m).fill(-1), anchorA = new Uint8Array(m);
-    let queue = [];
-    for (let i = 0; i < m; i++) {
-      if (alive.has(kA[i])) { depth[i] = 0; anchorA[i] = 1; queue.push(i); }
-      else if (alive.has(kB[i])) { depth[i] = 0; queue.push(i); }
+    // Order: count outward from where the dead cords meet the living network.
+    const alive = new Set();
+    for (let e = 0; e < n; e++) {
+      alive.add(key(segs[e * 4], segs[e * 4 + 1]));
+      alive.add(key(segs[e * 4 + 2], segs[e * 4 + 3]));
     }
+    const depth = new Int32Array(m).fill(-1);
+    let queue = [];
+    for (let i = 0; i < m; i++) if (alive.has(kA[i])) { depth[i] = 0; queue.push(i); }
     while (queue.length) {
       const next = [];
       for (const i of queue) {
-        const far = anchorA[i] ? kB[i] : kA[i];
-        for (const j of ends.get(far)) {
+        for (const j of ends.get(kB[i])) {
           if (depth[j] >= 0) continue;
           depth[j] = depth[i] + 1;
-          anchorA[j] = kA[j] === far ? 1 : 0;
           next.push(j);
         }
       }
@@ -211,16 +234,29 @@ export class NetworkView {
     }
     let maxDepth = 0;
     for (let i = 0; i < m; i++) maxDepth = Math.max(maxDepth, depth[i]);
-    // Timing in sim minutes, stretched so it stays visible at high speed.
-    const dur = Math.max(8 * 60, this.rateMin * 1.4);
-    const step = Math.min(dur * 0.5, (this.rateMin * 4) / Math.max(1, maxDepth));
+    // A step's retreat is spread over the time until the next one (2 sim
+    // hours), stretched so it stays visible at high speed.
+    const span = Math.max(120, this.rateMin * 0.6);
+    const each = span / (maxDepth + 1);
     for (let i = 0; i < m; i++) {
-      // Store with the anchored end first; free-floating pieces just crumble.
-      const a = anchorA[i] || depth[i] < 0;
       const o = i * 5;
-      const [ax, ay, bx, by] = a ? [d[o], d[o + 1], d[o + 2], d[o + 3]] : [d[o + 2], d[o + 3], d[o], d[o + 1]];
-      const delay = depth[i] < 0 ? 0 : (maxDepth - depth[i]) * step;
-      this.withering.push({ ax, ay, bx, by, start: minute + delay, dur, free: depth[i] < 0 });
+      // Curve, oriented from the attached end (P0) to the free end (P3).
+      let P = [d[o], d[o + 1], 0, 0, 0, 0, d[o + 2], d[o + 3]];
+      P[2] = P[0] + (P[6] - P[0]) / 3; P[3] = P[1] + (P[7] - P[1]) / 3;
+      P[4] = P[0] + (P[6] - P[0]) * 2 / 3; P[5] = P[1] + (P[7] - P[1]) * 2 / 3;
+      for (const k of [kA[i], kB[i]]) {
+        const cands = byStart.get(k);
+        if (!cands) continue;
+        for (const e of cands) {
+          const ek = key(prevSegs[e * 4 + 2], prevSegs[e * 4 + 3]);
+          if (ek !== (k === kA[i] ? kB[i] : kA[i])) continue;
+          const c = [prevSegs[e * 4], prevSegs[e * 4 + 1], prevCtrl[e * 4], prevCtrl[e * 4 + 1],
+            prevCtrl[e * 4 + 2], prevCtrl[e * 4 + 3], prevSegs[e * 4 + 2], prevSegs[e * 4 + 3]];
+          P = k === kA[i] ? c : [c[6], c[7], c[4], c[5], c[2], c[3], c[0], c[1]];
+        }
+      }
+      const order = depth[i] < 0 ? 0 : maxDepth - depth[i];
+      this.withering.push({ P, start: minute + order * each, dur: each * 1.2, free: d[o + 4] === 1 });
     }
     if (this.withering.length > 20000) this.withering.splice(0, this.withering.length - 20000);
   }
@@ -229,7 +265,7 @@ export class NetworkView {
     const W = this.withering;
     if (!W.length || this.simT === undefined) return;
     const T = this.simT, z = cam.zoom;
-    const LEVELS = 5;
+    const LEVELS = 4;
     const paths = Array.from({ length: LEVELS }, () => new Path2D());
     let keep = 0;
     for (let i = 0; i < W.length; i++) {
@@ -238,23 +274,23 @@ export class NetworkView {
       if (u >= 1) continue;
       W[keep++] = w;
       const uu = Math.max(0, u);
-      // Shrink from the free end back toward the anchored end.
+      // Shrink back along the curve toward the attached end; a piece cut off
+      // from both ends just fades where it is.
       const f = w.free ? 1 : 1 - uu;
-      paths[Math.min(LEVELS - 1, Math.floor(uu * LEVELS))].moveTo(w.ax, w.ay);
-      paths[Math.min(LEVELS - 1, Math.floor(uu * LEVELS))].lineTo(w.ax + (w.bx - w.ax) * f, w.ay + (w.by - w.ay) * f);
+      if (f <= 0.01) continue;
+      const q = splitCubic(w.P, f);
+      const p = paths[Math.min(LEVELS - 1, Math.floor(uu * LEVELS))];
+      p.moveTo(q[0], q[1]);
+      p.bezierCurveTo(q[2], q[3], q[4], q[5], q[6], q[7]);
     }
     W.length = keep;
-    ctx.lineCap = 'butt';
     for (let k = 0; k < LEVELS; k++) {
       const u = (k + 0.5) / LEVELS;
-      // Browner, fainter and more broken up as it goes.
-      ctx.strokeStyle = `rgba(${200 - 50 * u | 0},${190 - 52 * u | 0},${172 - 46 * u | 0},${0.55 * (1 - u * 0.75)})`;
-      ctx.lineWidth = Math.max(0.3, 0.45 / z);
-      ctx.setLineDash([2.2 * (1 - u) + 0.4, 0.4 + 2.4 * u]);
+      // Starts as the dull grey of a dying cord, then thins and fades out.
+      ctx.strokeStyle = `rgba(${156 - 20 * u | 0},${148 - 20 * u | 0},${138 - 18 * u | 0},${0.24 * (1 - 0.7 * u)})`;
+      ctx.lineWidth = Math.max(0.15, 0.3 * (1 - 0.5 * u) / z);
       ctx.stroke(paths[k]);
     }
-    ctx.setLineDash([]);
-    ctx.lineCap = 'round';
   }
 
   // --- Display clock ----------------------------------------------------------------
@@ -284,28 +320,28 @@ export class NetworkView {
     this.liveCount = 0;
     if (!this.edgeCount || this.simT === undefined) return;
     const T = this.simT, C = this.cacheSimT;
-    const t0 = this.t0, t1 = this.t1, sg = this.segs, bk = this.bucket, own = this.owner;
+    const t0 = this.t0, t1 = this.t1, sg = this.segs, cp = this.ctrl, bk = this.bucket, own = this.owner;
     const z = cam.zoom;
     const x0 = cam.x - 16, y0 = cam.y - 16, x1 = cam.x + cam.vw / z + 16, y1 = cam.y + cam.vh / z + 16;
     let paths = null;
+    const P = new Float32Array(8);
     for (let e = 0; e < this.edgeCount; e++) {
       if (t1[e] <= C || t0[e] >= T) continue;
       this.liveCount++;
-      const ax = sg[e * 4], ay = sg[e * 4 + 1];
-      let bx = sg[e * 4 + 2], by = sg[e * 4 + 3];
-      let through = true;
+      P[0] = sg[e * 4]; P[1] = sg[e * 4 + 1]; P[2] = cp[e * 4]; P[3] = cp[e * 4 + 1];
+      P[4] = cp[e * 4 + 2]; P[5] = cp[e * 4 + 3]; P[6] = sg[e * 4 + 2]; P[7] = sg[e * 4 + 3];
+      let q = P;
       if (t1[e] > T) {
-        through = false;
+        // Still growing on screen: the first part of its final curve.
         const u = t1[e] > t0[e] ? (T - t0[e]) / (t1[e] - t0[e]) : 1;
-        bx = ax + (bx - ax) * u; by = ay + (by - ay) * u;
-        if (own[e] > 0) this.fronts.set(own[e], [bx, by, Math.atan2(sg[e * 4 + 3] - ay, sg[e * 4 + 2] - ax)]);
+        q = splitCubic(P, u);
+        if (own[e] > 0) this.fronts.set(own[e], [q[6], q[7], Math.atan2(q[7] - q[5], q[6] - q[4])]);
       }
-      if ((ax < x0 && bx < x0) || (ax > x1 && bx > x1) || (ay < y0 && by < y0) || (ay > y1 && by > y1)) continue;
+      if ((q[0] < x0 && q[6] < x0) || (q[0] > x1 && q[6] > x1) || (q[1] < y0 && q[7] < y0) || (q[1] > y1 && q[7] > y1)) continue;
       if (!paths) paths = BUCKETS.map(() => null);
       const p = paths[bk[e]] || (paths[bk[e]] = new Path2D());
-      p.moveTo(ax, ay);
-      if (through) p.lineTo(this.mid[e * 2], this.mid[e * 2 + 1]);
-      p.lineTo(bx, by);
+      p.moveTo(q[0], q[1]);
+      p.bezierCurveTo(q[2], q[3], q[4], q[5], q[6], q[7]);
     }
     if (!paths) return;
     ctx.lineCap = 'round';
@@ -327,27 +363,28 @@ export class NetworkView {
     }
   }
 
-  // Where each tip is at the display time: stem start and end, heading,
-  // and whether to draw it. Stride 7: sx, sy, ex, ey, ang, show (0 none,
-  // 1 stem + fan, 2 fan only), idle.
+  // Where each tip is at the display time. Its current segment is drawn as
+  // the first part of the curve it will become (known from where it's
+  // heading and the cord it grows from). Stride PL: p0, c1, c2, end (x, y
+  // each), angle, show (0 none, 1 growing, 2 front is on a cord still being
+  // drawn), idle.
   placeTips() {
     const t = this.tips;
     if (!t || !t.length || this.simT === undefined) { this.placed = null; return; }
     const n = t.length / TIP_STRIDE;
-    const out = this.placed && this.placed.length === n * 7 ? this.placed : new Float32Array(n * 7);
+    const out = this.placed && this.placed.length === n * PL ? this.placed : new Float32Array(n * PL);
     const T = this.simT, M = this.snapMinute;
     // Last drawn length per tip, so a stem never shrinks within a segment
     // when a tip slows down between snapshots.
     const prev = this.stemLen || new Map(), cur = new Map();
-    for (let k = 0, i = 0; i < t.length; i += TIP_STRIDE, k += 7) {
-      const x = t[i], y = t[i + 1], ang = t[i + 2], acc = t[i + 3], rate = t[i + 4], s = t[i + 7];
-      out[k + 6] = t[i + 5];
+    const P = new Float32Array(8);
+    for (let k = 0, i = 0; i < t.length; i += TIP_STRIDE, k += PL) {
+      const x = t[i], y = t[i + 1], ang = t[i + 2], acc = t[i + 3], rate = t[i + 4], s = t[i + 7], node = t[i + 8];
+      out[k + 10] = t[i + 5];
       if (T < s) {
-        // This tip's newest segment hasn't started yet on screen: its front is
-        // still on a cord that's being drawn.
         const f = this.fronts.get(t[i + 6]);
-        if (f) { out[k] = out[k + 2] = f[0]; out[k + 1] = out[k + 3] = f[1]; out[k + 4] = f[2]; out[k + 5] = 2; }
-        else out[k + 5] = 0;
+        if (f) { out[k + 6] = f[0]; out[k + 7] = f[1]; out[k + 8] = f[2]; out[k + 9] = 2; }
+        else out[k + 9] = 0;
         continue;
       }
       let ext = T <= M ? (M > s ? acc * (T - s) / (M - s) : 0) : acc + rate * (T - M) / 60;
@@ -355,9 +392,17 @@ export class NetworkView {
       const pv = prev.get(t[i + 6]);
       if (pv && pv[0] === s && pv[1] > ext) ext = pv[1];
       cur.set(t[i + 6], [s, ext]);
-      out[k] = x; out[k + 1] = y;
-      out[k + 2] = x + Math.cos(ang) * ext; out[k + 3] = y + Math.sin(ang) * ext;
-      out[k + 4] = ang; out[k + 5] = 1;
+      // The segment's final curve, exactly as set() will build it.
+      const dx = Math.cos(ang), dy = Math.sin(ang);
+      const bx = x + dx * SEG, by = y + dy * SEG;
+      const p = this.inEdge && node < this.inEdge.length ? this.inEdge[node] : -1;
+      const ix = p >= 0 ? this.tout[p * 2] : dx, iy = p >= 0 ? this.tout[p * 2 + 1] : dy;
+      const [ox, oy] = endDir(x, y, bx - x, by - y);
+      P[0] = x; P[1] = y; P[2] = x + ix * SEG / 3; P[3] = y + iy * SEG / 3;
+      P[4] = bx - ox * SEG / 3; P[5] = by - oy * SEG / 3; P[6] = bx; P[7] = by;
+      const q = splitCubic(P, ext / SEG);
+      for (let c = 0; c < 8; c++) out[k + c] = q[c];
+      out[k + 8] = ang; out[k + 9] = 1;
     }
     this.placed = out;
     this.stemLen = cur;
@@ -385,51 +430,20 @@ export class NetworkView {
     const T = this.simT === undefined ? Infinity : this.simT;
     this.cacheSimT = T;
     const t1 = this.t1;
-    // Each cord is drawn as two halves meeting at its middle. Where exactly
-    // two cords meet at a node, the two halves become one smooth curve
-    // through the node, so cords bend instead of zigzagging.
-    const J = this.joints;
-    const done = (e) => !t1 || t1[e] <= T;
-    // Curves leave each cord's middle along the cord's own direction, so
-    // neighbouring pieces meet without a kink. Cords inside the log go in a
-    // separate, fainter set: they're inside the wood.
-    const MID = this.mid, EA = this.ea;
-    const wood = this.woodNode;
+    // Cords inside the log go in a separate, fainter set (they're inside the
+    // wood); failing cords in their own duller sets.
+    const cp = this.ctrl, wood = this.woodNode;
     const pathsIn = BUCKETS.map(() => new Path2D());
-    this.pathsIn = pathsIn;
     const WL = this.wither;
     const pathsW = [null, new Path2D(), new Path2D(), new Path2D()];
-    // Unit direction along cord e, pointing from its middle toward node v,
-    // scaled by a third of that half's length.
-    const handle = (e, v) => {
-      const dx = sg[e * 4 + 2] - sg[e * 4], dy = sg[e * 4 + 3] - sg[e * 4 + 1];
-      const len = Math.hypot(dx, dy) || 1;
-      const s = (EA[e] === v ? -1 : 1) * 0.35 * 0.5;
-      return [dx * s, dy * s, len];
-    };
-    for (let j = 0; j < J.length; j += 3) {
-      const v = J[j], e1 = J[j + 1], e2 = J[j + 2];
-      const vx = this.nodeX[v], vy = this.nodeY[v];
-      if (vx < x0 || vx > x1 || vy < y0 || vy > y1) continue;
-      const set = wood && wood[v] ? pathsIn : paths;
-      const lv1 = WL[e1], lv2 = e2 >= 0 ? WL[e2] : 0;
-      if (e2 >= 0 && done(e1) && done(e2)) {
-        const lv = Math.min(lv1, lv2);
-        const p = lv ? pathsW[lv] : set[Math.max(bk[e1], bk[e2])];
-        const m1x = MID[e1 * 2], m1y = MID[e1 * 2 + 1], m2x = MID[e2 * 2], m2y = MID[e2 * 2 + 1];
-        const [h1x, h1y] = handle(e1, v), [h2x, h2y] = handle(e2, v);
-        p.moveTo(m1x, m1y);
-        p.bezierCurveTo(m1x + h1x, m1y + h1y, m2x + h2x, m2y + h2y, m2x, m2y);
-        continue;
-      }
-      for (const e of e2 >= 0 ? [e1, e2] : [e1]) {
-        if (!done(e)) continue;
-        const p = WL[e] ? pathsW[WL[e]] : set[bk[e]];
-        const mx = MID[e * 2], my = MID[e * 2 + 1];
-        const [hx, hy] = handle(e, v);
-        p.moveTo(vx, vy);
-        p.bezierCurveTo(vx + (mx - vx) * 0.35, vy + (my - vy) * 0.35, mx + hx, my + hy, mx, my);
-      }
+    const done = (e) => !t1 || t1[e] <= T;
+    for (let e = 0; e < this.edgeCount; e++) {
+      if (!done(e)) continue;
+      const ax = sg[e * 4], ay = sg[e * 4 + 1], bx = sg[e * 4 + 2], by = sg[e * 4 + 3];
+      if ((ax < x0 && bx < x0) || (ax > x1 && bx > x1) || (ay < y0 && by < y0) || (ay > y1 && by > y1)) continue;
+      const p = WL[e] ? pathsW[WL[e]] : (wood && wood[this.ea[e]] ? pathsIn : paths)[bk[e]];
+      p.moveTo(ax, ay);
+      p.bezierCurveTo(cp[e * 4], cp[e * 4 + 1], cp[e * 4 + 2], cp[e * 4 + 3], bx, by);
     }
 
     if (glowView) {
@@ -488,17 +502,18 @@ export class NetworkView {
     const z = cam.zoom;
     const vx0 = cam.x - 20, vy0 = cam.y - 20, vx1 = cam.x + cam.vw / z + 20, vy1 = cam.y + cam.vh / z + 20;
     const stem = new Path2D();
-    for (let k = 0; k < P.length; k += 7) {
-      const show = P[k + 5];
-      if (!show) continue;
-      const ex = P[k + 2], ey = P[k + 3];
+    for (let k = 0; k < P.length; k += PL) {
+      if (P[k + 9] !== 1) continue;
+      const ex = P[k + 6], ey = P[k + 7];
       if (ex < vx0 || ex > vx1 || ey < vy0 || ey > vy1) continue;
-      if (show === 1) { stem.moveTo(P[k], P[k + 1]); stem.lineTo(ex, ey); }
+      stem.moveTo(P[k], P[k + 1]);
+      stem.bezierCurveTo(P[k + 2], P[k + 3], P[k + 4], P[k + 5], ex, ey);
     }
+    // Same look as the thinnest cords, so a finished segment looks the same.
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(236,226,206,0.3)';
-    ctx.lineWidth = Math.max(0.3, 0.3 / z);
+    ctx.strokeStyle = `rgba(236,226,206,${BUCKETS[0].a * 0.9})`;
+    ctx.lineWidth = Math.max(BUCKETS[0].w * 0.85, 0.3 / z);
     ctx.stroke(stem);
   }
 
@@ -507,17 +522,17 @@ export class NetworkView {
     const P = this.placed;
     if (!P) return;
     const p = new Path2D();
-    for (let k = 0; k < P.length; k += 7) {
-      if (P[k + 5] !== 1) continue;
+    for (let k = 0; k < P.length; k += PL) {
+      if (P[k + 9] !== 1) continue;
       p.moveTo(P[k], P[k + 1]);
-      p.lineTo(P[k + 2], P[k + 3]);
+      p.bezierCurveTo(P[k + 2], P[k + 3], P[k + 4], P[k + 5], P[k + 6], P[k + 7]);
     }
     ctx.strokeStyle = 'rgba(150,255,225,0.6)';
     ctx.lineWidth = Math.max(0.35, 0.6 / cam.zoom);
     ctx.stroke(p);
   }
 
-  // --- Foxfire glow -----------------------------------------------------------------
+  // --- Spore -----------------------------------------------------------------
 
   // The spore, pulsing gently until it germinates.
   drawSpore(ctx, z, now) {
@@ -542,24 +557,25 @@ function hash01(n) {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-// Joints for drawing: for each node, either one smooth pair (node, e1, e2)
-// when exactly two cords meet there, or one entry per cord (node, e, -1).
-function buildJoints(nNodes, ea, eb, n) {
-  const deg = new Uint16Array(nNodes);
-  for (let e = 0; e < n; e++) { deg[ea[e]]++; deg[eb[e]]++; }
-  const first = new Int32Array(nNodes).fill(-1), second = new Int32Array(nNodes).fill(-1);
-  for (let e = 0; e < n; e++) {
-    for (const v of [ea[e], eb[e]]) {
-      if (deg[v] !== 2) continue;
-      if (first[v] < 0) first[v] = e; else second[v] = e;
-    }
-  }
-  const out = [];
-  for (let e = 0; e < n; e++) {
-    for (const v of [ea[e], eb[e]]) {
-      if (deg[v] === 2) { if (first[v] === e && second[v] >= 0) out.push(v, e, second[v]); }
-      else out.push(v, e, -1);
-    }
-  }
-  return Int32Array.from(out);
+// A cord's direction where it arrives: its own direction, bent by a fixed
+// amount that depends only on where it starts (so it's known as soon as the
+// cord starts growing).
+function endDir(ax, ay, dx, dy) {
+  const L = Math.hypot(dx, dy) || 1;
+  const h = hash01(Math.imul((ax * 16) | 0, 73856093) ^ Math.imul((ay * 16) | 0, 19349663));
+  const w = (h - 0.5) * WOBBLE;
+  const c = Math.cos(w), s = Math.sin(w);
+  return [(dx * c - dy * s) / L, (dx * s + dy * c) / L];
+}
+
+// The part of a cubic curve (P: p0, c1, c2, p3) from its start to t.
+function splitCubic(P, t) {
+  if (t >= 1) return P;
+  const l = (a, b) => a + (b - a) * t;
+  const x01 = l(P[0], P[2]), y01 = l(P[1], P[3]);
+  const x12 = l(P[2], P[4]), y12 = l(P[3], P[5]);
+  const x23 = l(P[4], P[6]), y23 = l(P[5], P[7]);
+  const x012 = l(x01, x12), y012 = l(y01, y12);
+  const x123 = l(x12, x23), y123 = l(y12, y23);
+  return [P[0], P[1], x01, y01, x012, y012, l(x012, x123), l(y012, y123)];
 }
