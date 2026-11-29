@@ -26,16 +26,16 @@ const SEG = 6;
 const TIP_STRIDE = 10; // x, y, angle, progress, rate, idle, id, segment start, node, segment length
 const PL = 12;        // placed tip: p0, c1, c2, end (x,y each), angle, show, idle, thickness level
 const WOBBLE = 0.7;   // largest bend at a cord's end (radians, full range)
-// Width and brightness by thickness, drawn in fine steps of 0.1 (levels
-// 0..40). Young cords are barely more than a single hypha; only well-used
+// Width and brightness by thickness, drawn in fine steps of 0.025 (levels
+// 0..160), too small to see a cord step from one to the next. Young cords are barely more than a single hypha; only well-used
 // ones become bright, thick, slightly translucent ropes.
-const NL = 41;
+const NL = 161, PER = 40; // levels, levels per unit of thickness
 const LW = new Float32Array(NL), LA = new Float32Array(NL);
 {
   const pts = [[0.55, 0.2, 0.26], [0.85, 0.28, 0.34], [1.07, 0.45, 0.46], [1.35, 0.7, 0.6], [1.7, 1.0, 0.66],
     [2.15, 1.3, 0.7], [2.7, 1.6, 0.73], [3.25, 1.95, 0.75], [3.8, 2.3, 0.77]];
   for (let l = 0; l < NL; l++) {
-    const d = l / 10;
+    const d = l / PER;
     let i = 0;
     while (i < pts.length - 2 && d > pts[i + 1][0]) i++;
     const [d0, w0, a0] = pts[i], [d1, w1, a1] = pts[i + 1];
@@ -44,15 +44,17 @@ const LW = new Float32Array(NL), LA = new Float32Array(NL);
     LA[l] = a0 + (a1 - a0) * f;
   }
 }
-const lvOf = (d) => Math.max(0, Math.min(NL - 1, Math.round(d * 10)));
-// Drawing style of a cord: thickness level (0..40), plus WSTEP * how far
+const lvOf = (d) => Math.max(0, Math.min(NL - 1, Math.round(d * PER)));
+// Drawing style of a cord: thickness level (0..160), plus WSTEP * how far
 // it has withered (0..6), plus WOODK if it's inside the log (fainter).
 // NONE: not drawn in the cache.
-const WSTEP = 50, WSTEPS = 6, WOODK = 1000, NONE = 65535;
+const WSTEP = 200, WSTEPS = 6, WOODK = 2000, NONE = 65535;
 const WITHER_RATE = 1 / 8; // withering shown per sim hour (0..1)
 const GREY = [156, 148, 138];
-// Drawn thickness eases toward the real one (thickness units per sim hour).
-const RATE_UP = 0.4, RATE_DOWN = 0.25;
+// Drawn thickness eases toward the real one (thickness units per sim
+// hour): slowly, so cords build up over hours and short swings in flow
+// don't make routes pulse.
+const RATE_UP = 0.1, RATE_DOWN = 0.06;
 // A cord waits to thicken until the one behind it is within this much of
 // its own target, so thickening travels outward from the base.
 const WAVE_LAG = 0.15;
@@ -65,7 +67,7 @@ const CREAM = [236, 226, 206];
 const mixed = (rgb, a) => `rgb(${SOIL_TONE.map((s, i) => Math.round(s + (rgb[i] - s) * a)).join(',')})`;
 // Most the drawn thickness may change in one frame, so it stays smooth at
 // high speed.
-const MAX_STEP = 0.03;
+const MAX_STEP = 0.01;
 const CACHE_MS = 66;
 
 export class NetworkView {
@@ -201,7 +203,7 @@ export class NetworkView {
       const needs = !this.cacheCam || this.cacheView !== resourceView || this.cache.width !== W || this.cache.height !== H ||
         (stale && !moving) || (!stale && this.dirty && now - (this.cacheT || 0) > every) ||
         (!moving && this.liveCount > 2500 && now - (this.cacheT || 0) > CACHE_MS * 3) ||
-        (!moving && this.thinPending && now - (this.cacheT || 0) > 250);
+        (!moving && this.thinPending && now - (this.cacheT || 0) > 120);
       if (needs) {
         this.renderCache(cam, resourceView, dpr, W, H);
         this.cacheKey = key;
@@ -379,10 +381,10 @@ export class NetworkView {
     const wood = key >= WOODK, k = wood ? key - WOODK : key;
     const lv = k % WSTEP, wf = Math.floor(k / WSTEP) / WSTEPS;
     if (glowView && wf > 0.5) return;
-    const w = Math.max(LW[lv] * 0.85, (0.3 + 0.018 * lv) / z);
+    const w = Math.max(LW[lv] * 0.85, (0.3 + 0.0045 * lv) / z);
     if (glowView) {
       c.strokeStyle = `rgba(150,255,225,${LA[lv]})`;
-      c.lineWidth = Math.max(LW[lv], (0.4 + 0.02 * lv) / z);
+      c.lineWidth = Math.max(LW[lv], (0.4 + 0.005 * lv) / z);
       c.stroke(path);
       return;
     }
@@ -394,8 +396,8 @@ export class NetworkView {
     c.stroke(path);
     // Thick cords: a brighter strand down the middle gives them body,
     // fading in as they thicken.
-    if (!wood && lv >= 15 && wf < 0.5) {
-      const k = 0.22 * Math.min(1, (lv - 15) / 5) * (1 - 2 * wf);
+    if (!wood && lv >= 60 && wf < 0.5) {
+      const k = 0.22 * Math.min(1, (lv - 60) / 20) * (1 - 2 * wf);
       c.strokeStyle = mixed(col.map((v, i) => v + ([255, 251, 242][i] - v) * k), a + (1 - a) * k);
       c.lineWidth = w * 0.35;
       c.stroke(path);
@@ -440,9 +442,10 @@ export class NetworkView {
       const key = this.keyOf(e);
       // Already in the cache as it looks now: nothing to do.
       if (!growing && ck[e] === key) continue;
-      // Thinner than its cached self: the cache needs redrawing soon, as
-      // the wider old stroke still shows underneath.
-      if (!growing && ck[e] !== NONE && ((key % WSTEP) < (ck[e] % WSTEP) || (key % WOODK) / WSTEP > (ck[e] % WOODK) / WSTEP + 0.5)) this.thinPending = true;
+      // Thinner or duller than its cached self: the old stroke would hide
+      // the change, so redraw the cache soon (without it: cords that are
+      // fading are drawn live until they settle).
+      if (!growing && ck[e] !== NONE && ((key % WSTEP) < (ck[e] % WSTEP) || Math.floor((key % WOODK) / WSTEP) > Math.floor((ck[e] % WOODK) / WSTEP))) this.thinPending = true;
       this.liveCount++;
       P[0] = sg[e * 4]; P[1] = sg[e * 4 + 1]; P[2] = cp[e * 4]; P[3] = cp[e * 4 + 1];
       P[4] = cp[e * 4 + 2]; P[5] = cp[e * 4 + 3]; P[6] = sg[e * 4 + 2]; P[7] = sg[e * 4 + 3];
@@ -543,8 +546,12 @@ export class NetworkView {
     this.thinPending = false;
     const t1 = this.t1;
     const paths = new Map();
+    const disp = this.disp, D = this.D, dw = this.dispW, wt = this.wither;
     for (let e = 0; e < this.edgeCount; e++) {
       if (t1 && t1[e] > T) { ck[e] = NONE; continue; }
+      // Cords still thinning or fading stay out of the cache: an old, wider
+      // stroke underneath would hide the change until the next cache.
+      if (disp[e] > D[e] + 0.005 || dw[e] < wt[e] - 0.005) { ck[e] = NONE; continue; }
       const key = this.keyOf(e);
       ck[e] = key;
       const ax = sg[e * 4], ay = sg[e * 4 + 1], bx = sg[e * 4 + 2], by = sg[e * 4 + 3];
