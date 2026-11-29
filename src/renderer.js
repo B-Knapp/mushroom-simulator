@@ -78,8 +78,16 @@ export class Renderer {
       ctx.drawImage(this.overlays.wet.canvas, 0, 0, WORLD_W, WORLD_H);
     }
 
-    // Day and night: the world dims after dusk (which also lets the glow show).
-    const night = state ? nightFactor(state.minute) : 0;
+    // Day and night: the world dims after dusk. At high speed a day flashes
+    // by in moments, so the cycle fades to a steady light (eased, so
+    // changing speed doesn't jump).
+    const speed = state ? state.speed : 0;
+    const ampTarget = speed > 0 ? 1 / (1 + Math.pow(speed / 4, 2)) : (this.dayAmp ?? 1);
+    const dtR = this.lastDraw ? Math.min(0.1, (now - this.lastDraw) / 1000) : 0;
+    this.lastDraw = now;
+    this.dayAmp = this.dayAmp === undefined ? ampTarget : this.dayAmp + (ampTarget - this.dayAmp) * Math.min(1, dtR * 2);
+    const raw = state ? nightFactor(state.minute) : 0;
+    const night = NIGHT_MEAN + (raw - NIGHT_MEAN) * this.dayAmp;
     if (!this.resourceView && night > 0.01) {
       ctx.fillStyle = `rgba(6,9,18,${0.32 * night})`;
       ctx.fillRect(0, 0, WORLD_W, WORLD_H);
@@ -123,6 +131,10 @@ export class Renderer {
     ctx.stroke();
   }
 }
+
+// Steady light used at high speed: a little brighter than the true daily
+// average (about 0.53), which is easier to watch.
+const NIGHT_MEAN = 0.35;
 
 // 0 at midday, 1 through the night, with soft dawn and dusk.
 function nightFactor(minute) {

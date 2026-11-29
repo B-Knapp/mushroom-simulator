@@ -184,7 +184,8 @@ export function stepNetwork(net, rng, minute) {
     // Fusion with another thread (anastomosis), decided when the segment
     // started: the tip has been growing straight at the node it joins.
     const j = tip.fuseTo ?? -1;
-    if (j >= 0 && net.nAlive[j]) {
+    // (Only if that node is still where the tip has been heading.)
+    if (j >= 0 && net.nAlive[j] && Math.hypot(net.nx[j] - x, net.ny[j] - y) <= segLen + 0.5) {
       const fe = addEdge(net, tip.node, j, Math.hypot(net.nx[j] - x, net.ny[j] - y), minute);
       setEdgeTiming(net, fe, t0, t1, tip.id);
       tip.dead = true;
@@ -743,6 +744,8 @@ function compactNodes(net) {
     if (t.dead) continue;
     const r = remap[t.node];
     if (r < 0) t.dead = true; else t.node = r;
+    // The node it's growing to join, if any (lost: just grow there instead).
+    if (t.fuseTo >= 0) t.fuseTo = remap[t.fuseTo];
   }
   net.root = net.root >= 0 ? remap[net.root] : -1;
   net.head.fill(-1);
