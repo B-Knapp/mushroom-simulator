@@ -4,6 +4,7 @@
 import { WORLD_W, WORLD_H, CELL, GW } from './config.js';
 import { Overlays } from './render/overlays.js';
 import { NetworkView } from './render/network.js';
+import { fallenLeaves, drawLeafP } from './render/soil.js';
 import { AIR } from './soilTypes.js';
 
 export class Renderer {
@@ -18,6 +19,7 @@ export class Renderer {
     this.network = new NetworkView();
     this.resourceView = false;
     this.flowView = false;
+    this.falling = [];
     this.rainDrops = makeRain();
   }
 
@@ -63,6 +65,36 @@ export class Renderer {
     this.network.set(snap, performance.now());
   }
 
+  // Leaf fall: the new leaves drift down from above, then settle into the
+  // leaf layer where they land.
+  addLeafFall(foods, now) {
+    if (!this.world) return;
+    let seed = 1;
+    for (const f of foods) {
+      for (const c of f.cells) this.world.food[c] = f.id;
+      for (const L of fallenLeaves(this.world, f.cells, f.id * 7919 + seed++)) {
+        this.falling.push({ L, t0: now + Math.random() * 1500, dur: 1800 + Math.random() * 1600,
+          drop: 120 + Math.random() * 140, sway: 6 + Math.random() * 10, ph: Math.random() * 6.3 });
+      }
+    }
+  }
+
+  drawFalling(ctx, now) {
+    if (!this.falling.length) return;
+    const landed = [];
+    this.falling = this.falling.filter((f) => {
+      const u = (now - f.t0) / f.dur;
+      if (u >= 1) { landed.push(f.L); return false; }
+      if (u < 0) return true;
+      const e = 1 - Math.pow(1 - u, 2); // eases out as it lands
+      const L = f.L;
+      drawLeafP(ctx, { ...L, x: L.x + Math.sin(f.ph + u * 7) * f.sway * (1 - u),
+        y: L.y - f.drop * (1 - e), rot: L.rot + Math.sin(f.ph + u * 5) * 1.2 * (1 - u) });
+      return true;
+    });
+    if (landed.length) this.foodLayer.addLeaves(landed);
+  }
+
   updateDecay(eaten, colon, crumbled, tops) {
     this.overlays.updateDecay(eaten, colon, crumbled, tops);
   }
@@ -84,6 +116,7 @@ export class Renderer {
     if (!this.base) return;
     ctx.drawImage(this.base, 0, 0, WORLD_W, WORLD_H);
     ctx.drawImage(this.foodLayer.canvas, 0, 0, WORLD_W, WORLD_H);
+    this.drawFalling(ctx, now);
 
     if (this.flowView && !this.resourceView) {
       // Flow view: the world dimmed so the coloured cords read clearly.

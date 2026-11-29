@@ -4,7 +4,7 @@
 
 import { SIM_DT_MIN, SIM_MIN_PER_SEC_AT_1X, START_MINUTE, ENV_EVERY_TICKS, GW, GH } from '../config.js';
 import { makeRng, subSeed } from '../rng.js';
-import { generateWorld } from './world.js';
+import { generateWorld, dropLeaves } from './world.js';
 import { createEnvironment, stepEnvironment, startRain, airTemp } from './environment.js';
 import { createNetwork, plantSpore, stepNetwork, hourlyNetwork, networkSnapshot, networkStats, decaySnapshot } from './network.js';
 
@@ -27,6 +27,7 @@ let lastNet = 0;
 // Rolling performance stats.
 let tickMsAvg = 0;
 let rateWindowStart = 0;
+const LEAF_FALL_DAYS = 25;
 let rateWindowMin = 0;
 let actualRate = 0;
 
@@ -44,6 +45,7 @@ function createSim(seed) {
     net: createNetwork(world),
     netSent: -1,
     decayHour: -1,
+    leafRng: makeRng(subSeed(seed, 'leaves')),
   };
   // Warm up without counting toward the visible clock.
   while (s.minute < START_MINUTE) tick(s);
@@ -58,6 +60,13 @@ function tick(s) {
   if (s.ticks % ENV_EVERY_TICKS === 0) {
     stepEnvironment(s.env, s.minute, s.weatherRng);
     hourlyNetwork(s.net, s.rng, s.minute);
+    // Leaf fall every LEAF_FALL_DAYS (a stand-in until seasons arrive).
+    const day = Math.floor(s.minute / 1440);
+    if (s.minute >= START_MINUTE && day > 0 && day % LEAF_FALL_DAYS === 0 && day !== s.lastLeafDay) {
+      s.lastLeafDay = day;
+      const added = dropLeaves(s.world, s.leafRng, 4);
+      if (added.length) postMessage({ type: 'leaffall', seed: s.seed, foods: added.map((f) => ({ id: f.id, cells: f.cells })) });
+    }
   }
   // Later phases plug in here: transport, organisms, seasons.
 }

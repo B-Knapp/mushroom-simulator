@@ -549,6 +549,7 @@ export function decaySnapshot(net) {
   // y), so it can be drawn as a smooth line; -1 where there is none.
   const tops = new Float32Array(GW).fill(-1);
   for (let fid = 0; fid < w.foods.length; fid++) {
+    if (w.foods[fid].kind === 'fallen') continue;
     for (const gx of aboveCols(net, fid).keys()) {
       const st = settleLevel(net, gx, fid);
       tops[gx] = (st.first + st.level) * CELL;
@@ -576,7 +577,7 @@ function crumbleCell(net, c) {
   const fid = w.food[c];
   if (fid === -1 || w.crumbled[c]) return;
   const gx = c % GW, gy = (c / GW) | 0;
-  if (gy >= w.ground[gx]) {
+  if (gy >= w.ground[gx] || w.foods[fid].kind === 'fallen') {
     if (1 - w.cellStock[c] / w.foods[fid].perCell > w.crumble[c]) w.crumbled[c] = 1;
     return;
   }

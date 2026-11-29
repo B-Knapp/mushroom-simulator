@@ -28,7 +28,7 @@ Then open http://localhost:8000. Add `?seed=1234` to load a specific world.
 | V | Flow view (how much each cord carries: blue little, green some, orange most; dashes run downstream) |
 | ` | Toggle the debug overlay |
 
-At 1×, one real second is one simulated hour. The Rain button starts an 8-hour shower (a test tool until weather arrives in Phase 4).
+At 1×, one real second is one simulated hour. The Rain button starts an 8-hour shower (a test tool until weather arrives in Phase 4). Every 25 simulated days a few patches of fresh leaves fall onto the litter as new food (a stand-in until seasons arrive).
 
 ## Layout
 

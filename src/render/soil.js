@@ -76,7 +76,16 @@ export class FoodLayer {
   }
 
   // eaten: per-cell 0..255; holes/bleach: grid-size canvases (or null).
+  // Fallen leaves that have landed join the layer (on top: freshest last).
+  addLeaves(list) {
+    for (const L of list) {
+      this.leaves.push(L);
+      drawLeafP(this.ctx, L); // freshest on top: no need to redraw the rest
+    }
+  }
+
   render(eaten, holes, bleach, crumble, crumbled, tops) {
+    this.lastArgs = [eaten, holes, bleach, crumble, crumbled, tops];
     const c = this.ctx;
     c.globalCompositeOperation = 'copy';
     c.drawImage(this.wood, 0, 0, WORLD_W, WORLD_H);
@@ -103,8 +112,9 @@ export class FoodLayer {
       c.globalCompositeOperation = 'source-over';
     }
     for (const L of this.leaves) {
-      if (topAt && L.y < topAt(L.x)) continue;
-      if (!topAt && (crumbled ? crumbled[L.cell] : eaten && eaten[L.cell] / 255 > crumble[L.cell])) continue;
+      if (L.fallen) { if (crumbled && crumbled[L.cell]) continue; }
+      else if (topAt && L.y < topAt(L.x)) continue;
+      else if (!topAt && (crumbled ? crumbled[L.cell] : eaten && eaten[L.cell] / 255 > crumble[L.cell])) continue;
       drawLeafP(c, L);
     }
     if (bleach) {
@@ -557,7 +567,23 @@ function pileLeaves(rng, w, typeAt) {
   return out;
 }
 
-function drawLeafP(ctx, L) {
+// Leaves for a patch of leaf fall, lying on top of the litter over its
+// cells; each remembers the cell under it, so it rots away with that cell.
+export function fallenLeaves(w, cells, seed) {
+  const rng = makeRng(seed);
+  const out = [];
+  for (let k = 0; k < cells.length * 1.4; k++) {
+    const cell = cells[(rng() * cells.length) | 0];
+    const gx = cell % GW, gy = (cell / GW) | 0;
+    const x = (gx + rng()) * CELL;
+    const y = (gy + rng() * 0.9) * CELL - 1;
+    const col = rng() < 0.7 ? FRESH[(rng() * FRESH.length) | 0] : DRY[(rng() * DRY.length) | 0];
+    out.push({ x, y, len: 7 + rng() * 9, rot: rng() * Math.PI, wr: 0.32 + rng() * 0.18, col, cell, fallen: true });
+  }
+  return out;
+}
+
+export function drawLeafP(ctx, L) {
   const wdt = L.len * L.wr;
   ctx.save();
   ctx.translate(L.x, L.y);

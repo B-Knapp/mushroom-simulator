@@ -147,6 +147,7 @@ worker.onmessage = (e) => {
   else if (d.type === 'grids') renderer.updateGrids(d.moisture, d.nutrient);
   else if (d.type === 'network') renderer.setNetwork(d);
   else if (d.type === 'decay') renderer.updateDecay(d.eaten, d.colon, d.crumbled, d.tops);
+  else if (d.type === 'leaffall' && d.seed === seed) renderer.addLeafFall(d.foods, performance.now());
   else if (d.type === 'planted') {
     if (d.ok) {
       // Fly in close: the colony starts tiny.
