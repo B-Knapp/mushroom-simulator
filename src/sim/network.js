@@ -104,6 +104,8 @@ export function createNetwork(world) {
     slowSteps: 0,
     version: 0,
     minute: 0,
+    // Cords that died since the last snapshot: x0, y0, x1, y1, thickness.
+    dying: [],
   };
 }
 
@@ -448,6 +450,7 @@ export function networkSnapshot(net) {
     nodeY: net.ny.slice(0, net.nodeCount),
     edgeA, edgeB, edgeD, edgeQ, edgeT0, edgeT1, edgeOwner,
     minute: net.minute,
+    dying: takeDying(net),
     tips: Float32Array.from(tipsArr),
     spore: net.spore ? { x: net.spore.x, y: net.spore.y, germinated: net.spore.germinated } : null,
   };
@@ -622,6 +625,7 @@ function addEdge(net, a, b, len, minute) {
 
 function killEdge(net, e) {
   const a = net.ea[e], b = net.eb[e];
+  if (net.dying.length < 60000) net.dying.push(net.nx[a], net.ny[a], net.nx[b], net.ny[b], net.eD[e]);
   net.ea[e] = -1;
   net.deadEdges++;
   net.version++;
@@ -747,4 +751,10 @@ class MinHeap {
     }
     this.id[k] = i; this.pr[k] = p;
   }
+}
+
+function takeDying(net) {
+  const d = Float32Array.from(net.dying);
+  net.dying.length = 0;
+  return d;
 }

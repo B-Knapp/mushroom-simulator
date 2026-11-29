@@ -55,6 +55,8 @@ export class NetworkView {
     this.fronts = null;
     this.stemLen = null;
     this.dirty = true;
+    this.withering = [];
+    this.rateMin = 60;
   }
 
   setWorld(world) {
@@ -62,7 +64,7 @@ export class NetworkView {
   }
 
   set(snap, now) {
-    const { nodeX: x, nodeY: y, edgeA: a, edgeB: b, edgeD: D } = snap;
+    const { nodeX: x, nodeY: y, edgeA: a, edgeB: b, edgeD: D, edgeQ: Q } = snap;
     const n = a.length;
     const segs = new Float32Array(n * 4);
     const bucket = new Uint8Array(n);
@@ -96,6 +98,15 @@ export class NetworkView {
       }
       this.woodNode = wn;
     }
+    // How far each idle cord has withered (0 healthy .. 3 nearly dead):
+    // it carries nothing, is past its first day, and has thinned.
+    const wl = new Uint8Array(n);
+    for (let e = 0; e < n; e++) {
+      if (Math.abs(Q[e]) > 0.02 || snap.minute - snap.edgeT1[e] < 1440) continue;
+      wl[e] = Math.max(0, Math.min(3, Math.ceil((0.56 - D[e]) / 0.16 * 3)));
+    }
+    this.wither = wl;
+    if (snap.dying && snap.dying.length) this.addDying(snap.dying, segs, n, snap.minute);
     this.segs = segs;
     this.bucket = bucket;
     this.joints = buildJoints(x.length, a, b, n);
@@ -151,11 +162,99 @@ export class NetworkView {
     }
 
     this.drawLive(ctx, cam, resourceView);
+    if (!resourceView) this.drawWithering(ctx, cam);
     this.placeTips();
     if (!resourceView) this.drawFans(ctx, cam);
     else this.drawTipLines(ctx, cam);
 
     this.drawSpore(ctx, cam.zoom, now);
+  }
+
+  // --- Withering --------------------------------------------------------------------
+
+  // Cords that just died don't vanish: they shrink back toward the living
+  // network, breaking up and browning as they go. Within a dead branch the
+  // far end goes first, so the whole branch visibly retracts.
+  addDying(d, segs, n, minute) {
+    const key = (x, y) => Math.round(x * 4) * 100000 + Math.round(y * 4);
+    const alive = new Set();
+    for (let e = 0; e < n; e++) {
+      alive.add(key(segs[e * 4], segs[e * 4 + 1]));
+      alive.add(key(segs[e * 4 + 2], segs[e * 4 + 3]));
+    }
+    const m = d.length / 5;
+    const ends = new Map(); // endpoint key -> dying cords touching it
+    const kA = new Float64Array(m), kB = new Float64Array(m);
+    for (let i = 0; i < m; i++) {
+      kA[i] = key(d[i * 5], d[i * 5 + 1]); kB[i] = key(d[i * 5 + 2], d[i * 5 + 3]);
+      for (const k of [kA[i], kB[i]]) { if (!ends.has(k)) ends.set(k, []); ends.get(k).push(i); }
+    }
+    // Walk outward from where dead cords meet the living network.
+    const depth = new Int32Array(m).fill(-1), anchorA = new Uint8Array(m);
+    let queue = [];
+    for (let i = 0; i < m; i++) {
+      if (alive.has(kA[i])) { depth[i] = 0; anchorA[i] = 1; queue.push(i); }
+      else if (alive.has(kB[i])) { depth[i] = 0; queue.push(i); }
+    }
+    while (queue.length) {
+      const next = [];
+      for (const i of queue) {
+        const far = anchorA[i] ? kB[i] : kA[i];
+        for (const j of ends.get(far)) {
+          if (depth[j] >= 0) continue;
+          depth[j] = depth[i] + 1;
+          anchorA[j] = kA[j] === far ? 1 : 0;
+          next.push(j);
+        }
+      }
+      queue = next;
+    }
+    let maxDepth = 0;
+    for (let i = 0; i < m; i++) maxDepth = Math.max(maxDepth, depth[i]);
+    // Timing in sim minutes, stretched so it stays visible at high speed.
+    const dur = Math.max(8 * 60, this.rateMin * 1.4);
+    const step = Math.min(dur * 0.5, (this.rateMin * 4) / Math.max(1, maxDepth));
+    for (let i = 0; i < m; i++) {
+      // Store with the anchored end first; free-floating pieces just crumble.
+      const a = anchorA[i] || depth[i] < 0;
+      const o = i * 5;
+      const [ax, ay, bx, by] = a ? [d[o], d[o + 1], d[o + 2], d[o + 3]] : [d[o + 2], d[o + 3], d[o], d[o + 1]];
+      const delay = depth[i] < 0 ? 0 : (maxDepth - depth[i]) * step;
+      this.withering.push({ ax, ay, bx, by, start: minute + delay, dur, free: depth[i] < 0 });
+    }
+    if (this.withering.length > 20000) this.withering.splice(0, this.withering.length - 20000);
+  }
+
+  drawWithering(ctx, cam) {
+    const W = this.withering;
+    if (!W.length || this.simT === undefined) return;
+    const T = this.simT, z = cam.zoom;
+    const LEVELS = 5;
+    const paths = Array.from({ length: LEVELS }, () => new Path2D());
+    let keep = 0;
+    for (let i = 0; i < W.length; i++) {
+      const w = W[i];
+      const u = (T - w.start) / w.dur;
+      if (u >= 1) continue;
+      W[keep++] = w;
+      const uu = Math.max(0, u);
+      // Shrink from the free end back toward the anchored end.
+      const f = w.free ? 1 : 1 - uu;
+      paths[Math.min(LEVELS - 1, Math.floor(uu * LEVELS))].moveTo(w.ax, w.ay);
+      paths[Math.min(LEVELS - 1, Math.floor(uu * LEVELS))].lineTo(w.ax + (w.bx - w.ax) * f, w.ay + (w.by - w.ay) * f);
+    }
+    W.length = keep;
+    ctx.lineCap = 'butt';
+    for (let k = 0; k < LEVELS; k++) {
+      const u = (k + 0.5) / LEVELS;
+      // Browner, fainter and more broken up as it goes.
+      ctx.strokeStyle = `rgba(${200 - 50 * u | 0},${190 - 52 * u | 0},${172 - 46 * u | 0},${0.55 * (1 - u * 0.75)})`;
+      ctx.lineWidth = Math.max(0.3, 0.45 / z);
+      ctx.setLineDash([2.2 * (1 - u) + 0.4, 0.4 + 2.4 * u]);
+      ctx.stroke(paths[k]);
+    }
+    ctx.setLineDash([]);
+    ctx.lineCap = 'round';
   }
 
   // --- Display clock ----------------------------------------------------------------
@@ -166,6 +265,7 @@ export class NetworkView {
     if (!state) return;
     const rate = speed > 0 ? (state.actualRate > 0 ? state.actualRate : speed) : 0;
     const r = rate * 60; // sim minutes per real second
+    if (r > 0) this.rateMin = r;
     const recv = state.recvT || now;
     const est = state.minute + Math.min(0.4, (now - recv) / 1000) * r;
     const target = speed > 0 ? est - 0.15 * r : state.minute;
@@ -297,6 +397,8 @@ export class NetworkView {
     const wood = this.woodNode;
     const pathsIn = BUCKETS.map(() => new Path2D());
     this.pathsIn = pathsIn;
+    const WL = this.wither;
+    const pathsW = [null, new Path2D(), new Path2D(), new Path2D()];
     // Unit direction along cord e, pointing from its middle toward node v,
     // scaled by a third of that half's length.
     const handle = (e, v) => {
@@ -310,8 +412,10 @@ export class NetworkView {
       const vx = this.nodeX[v], vy = this.nodeY[v];
       if (vx < x0 || vx > x1 || vy < y0 || vy > y1) continue;
       const set = wood && wood[v] ? pathsIn : paths;
+      const lv1 = WL[e1], lv2 = e2 >= 0 ? WL[e2] : 0;
       if (e2 >= 0 && done(e1) && done(e2)) {
-        const p = set[Math.max(bk[e1], bk[e2])];
+        const lv = Math.min(lv1, lv2);
+        const p = lv ? pathsW[lv] : set[Math.max(bk[e1], bk[e2])];
         const m1x = MID[e1 * 2], m1y = MID[e1 * 2 + 1], m2x = MID[e2 * 2], m2y = MID[e2 * 2 + 1];
         const [h1x, h1y] = handle(e1, v), [h2x, h2y] = handle(e2, v);
         p.moveTo(m1x, m1y);
@@ -320,7 +424,7 @@ export class NetworkView {
       }
       for (const e of e2 >= 0 ? [e1, e2] : [e1]) {
         if (!done(e)) continue;
-        const p = set[bk[e]];
+        const p = WL[e] ? pathsW[WL[e]] : set[bk[e]];
         const mx = MID[e * 2], my = MID[e * 2 + 1];
         const [hx, hy] = handle(e, v);
         p.moveTo(vx, vy);
@@ -358,6 +462,13 @@ export class NetworkView {
       c.stroke(paths[k]);
       c.strokeStyle = `rgba(236,226,206,${b.a * 0.35})`;
       c.stroke(pathsIn[k]);
+      if (k < 3) {
+        // Withering cords: duller, browner and fainter as they fail.
+        const lv = k + 1, f = lv / 3;
+        c.strokeStyle = `rgba(${226 - 70 * f | 0},${214 - 66 * f | 0},${194 - 56 * f | 0},${0.3 - 0.08 * f})`;
+        c.lineWidth = Math.max(0.2, 0.32 / cam.zoom);
+        c.stroke(pathsW[lv]);
+      }
       // Thick cords: a brighter strand down the middle gives them body.
       if (k >= 4) {
         c.strokeStyle = 'rgba(255,251,242,0.22)';
