@@ -1,16 +1,12 @@
 // Draws the fungal network.
 //
-// Look: soft, cottony threads (a blurred haze around cream cords, made by
-// drawing at low resolution and scaling up), feathery fans at the growing
-// tips, and a "foxfire" glow: busy supply routes glow green in proportion
-// to the flow they carry, motes of light drift along them toward the
-// growing tips, and fronts have a soft halo. The glow is strongest at
-// night. The simulation underneath stays realistic; the glow is
-// embellishment.
+// Look: plain, smooth cream lines. Every line is a real cord in the
+// simulation; thickness and brightness follow its thickness there. Cords
+// meander a little and bend smoothly through their joints.
 //
 // Cords are cached in a screen-sized image (redrawn when the camera moves
-// or, at a limited rate, when the network changes). Tips, fans and glow are
-// drawn live every frame.
+// or, at a limited rate, when the network changes). Growing tips are drawn
+// live every frame.
 //
 // Smooth growth: every cord carries the sim time it started and finished
 // growing. The view runs its own display clock a moment behind the
@@ -18,7 +14,6 @@
 // instead of appearing a segment at a time. Cords finished since the last
 // cache are drawn live until the next one.
 
-import { HyphalMat } from './mat.js';
 import { CELL, GW } from '../config.js';
 import { WOOD } from '../soilTypes.js';
 
@@ -39,23 +34,12 @@ const BUCKETS = [
   { maxD: Infinity, w: 2.3, a: 0.77 },
 ];
 const CACHE_MS = 66;
-const FLOW_GROUPS = 4;     // glow brightness levels
-const MOTES = 700;         // light motes on the busiest cords
-const GLOW_RES = 0.25;     // glow layer resolution (lower = softer)
 
 export class NetworkView {
   constructor() {
     this.cache = document.createElement('canvas');
     this.cctx = this.cache.getContext('2d');
-    this.haze1 = document.createElement('canvas');
-    this.haze2 = document.createElement('canvas');
-    this.glow = document.createElement('canvas');
-    this.routeGlow = document.createElement('canvas');
-    this.sprite = makeSprite();
-    this.phase = 0;
     this.lastNow = 0;
-    this.glowSetting = 0;
-    this.mat = new HyphalMat();
     this.clear();
   }
 
@@ -64,70 +48,30 @@ export class NetworkView {
     this.edgeCount = 0;
     this.tips = null;
     this.spore = null;
-    this.flowPaths = null;
-    this.motes = null;
     this.cacheKey = '';
     this.cacheCam = null;
     this.cacheSimT = -Infinity;
     this.simT = undefined;
     this.fronts = null;
     this.stemLen = null;
-    this.matT = -Infinity;
-    this.refreshT = undefined;
-    if (this.mat) this.mat.clear();
     this.dirty = true;
-    // Nothing from the previous world may linger in the glow.
-    this.routeGlow.width = 0;
-    this.glow.getContext('2d').clearRect(0, 0, this.glow.width, this.glow.height);
   }
 
   setWorld(world) {
     this.world = world;
-    this.mat.setWorld(world);
   }
 
   set(snap, now) {
-    const { nodeX: x, nodeY: y, edgeA: a, edgeB: b, edgeD: D, edgeQ: Q } = snap;
+    const { nodeX: x, nodeY: y, edgeA: a, edgeB: b, edgeD: D } = snap;
     const n = a.length;
     const segs = new Float32Array(n * 4);
     const bucket = new Uint8Array(n);
-    let qTop = 0;
     for (let e = 0; e < n; e++) {
       segs[e * 4] = x[a[e]]; segs[e * 4 + 1] = y[a[e]];
       segs[e * 4 + 2] = x[b[e]]; segs[e * 4 + 3] = y[b[e]];
       let k = 0;
       while (D[e] > BUCKETS[k].maxD) k++;
       bucket[e] = k;
-      const q = Math.abs(Q[e]);
-      if (q > qTop) qTop = q;
-    }
-
-    // Glow paths grouped by how much flow each cord carries, and motes on
-    // the busiest cords, oriented with the flow.
-    const flowPaths = [];
-    for (let g = 0; g < FLOW_GROUPS; g++) flowPaths.push(new Path2D());
-    const busy = [];
-    if (qTop > 0) {
-      for (let e = 0; e < n; e++) {
-        const f = Math.sqrt(Math.abs(Q[e]) / qTop);
-        if (f < 0.08) continue;
-        const g = Math.min(FLOW_GROUPS - 1, Math.floor(f * FLOW_GROUPS));
-        flowPaths[g].moveTo(segs[e * 4], segs[e * 4 + 1]);
-        flowPaths[g].lineTo(segs[e * 4 + 2], segs[e * 4 + 3]);
-        busy.push(e);
-      }
-    }
-    busy.sort((i, j) => Math.abs(Q[j]) - Math.abs(Q[i]));
-    const m = Math.min(MOTES, busy.length);
-    const motes = new Float32Array(m * 6);
-    for (let k = 0; k < m; k++) {
-      const e = busy[k];
-      const fwd = Q[e] > 0; // positive flow runs from a to b
-      const i0 = fwd ? 0 : 2, i1 = fwd ? 2 : 0;
-      motes[k * 6] = segs[e * 4 + i0]; motes[k * 6 + 1] = segs[e * 4 + i0 + 1];
-      motes[k * 6 + 2] = segs[e * 4 + i1]; motes[k * 6 + 3] = segs[e * 4 + i1 + 1];
-      motes[k * 6 + 4] = Math.sqrt(Math.abs(Q[e]) / qTop);
-      motes[k * 6 + 5] = hash01(e * 7919 + (segs[e * 4] | 0));
     }
 
     // Each cord meanders: its middle is pushed sideways by a fixed amount
@@ -156,8 +100,6 @@ export class NetworkView {
     this.bucket = bucket;
     this.joints = buildJoints(x.length, a, b, n);
     this.edgeCount = n;
-    this.flowPaths = qTop > 0 ? flowPaths : null;
-    this.motes = motes;
     this.D = D;
     this.nodeX = x;
     this.nodeY = y;
@@ -174,11 +116,7 @@ export class NetworkView {
   draw(ctx, cam, resourceView, now, dpr, speed, night, state) {
     const dt = this.lastNow ? Math.min(0.1, (now - this.lastNow) / 1000) : 0;
     this.lastNow = now;
-    this.phase += dt * (speed > 0 ? 0.35 * Math.pow(speed, 0.3) : 0.05);
     this.tickClock(state, now, dt, speed);
-    this.growMat();
-    this.mat.grow(speed > 0 ? dt : 0);
-    if (!resourceView) { this.mat.draw(ctx); this.mat.drawGrowing(ctx); }
 
     if (this.edgeCount > 0) {
       const W = ctx.canvas.width, H = ctx.canvas.height;
@@ -217,34 +155,7 @@ export class NetworkView {
     if (!resourceView) this.drawFans(ctx, cam);
     else this.drawTipLines(ctx, cam);
 
-    // Slider 0..1 maps to 0..1.5; by day the glow is about half its night strength.
-    const G = resourceView ? 0 : this.glowSetting * 1.5 * (0.5 + 0.5 * night);
     this.drawSpore(ctx, cam.zoom, now);
-  }
-
-  // Cords that have finished growing on screen since last time lay down
-  // their hyphae; the mat ages with simulated time.
-  growMat() {
-    if (!this.edgeCount || this.simT === undefined) return;
-    const T = Math.min(this.simT, this.snapMinute);
-    if (T <= this.matT) { this.mat.age(this.simT); return; }
-    const t1 = this.t1, list = [];
-    for (let e = 0; e < this.edgeCount; e++) if (t1[e] > this.matT && t1[e] <= T) list.push(e);
-    this.matT = T;
-    this.mat.deposit(list, this.segs, this.D, this.mid);
-    // Living cords keep sprouting a few fresh hyphae, so busy cords stay
-    // fuzzy while abandoned ones fade to bare strands and die back.
-    if (this.refreshT === undefined) this.refreshT = T;
-    if (T - this.refreshT >= 360) {
-      const share = Math.min(0.5, (T - this.refreshT) / 1440 * 0.25);
-      this.refreshT = T;
-      const old = [], bk = this.bucket;
-      for (let e = 0; e < this.edgeCount; e++) {
-        if (bk[e] >= 2 && hash01(e * 7919 + ((T / 360) | 0) * 104729) < share * (bk[e] / 8)) old.push(e);
-      }
-      this.mat.deposit(old, this.segs, this.D, this.mid, 0.5);
-    }
-    this.mat.age(this.simT);
   }
 
   // --- Display clock ----------------------------------------------------------------
@@ -457,58 +368,6 @@ export class NetworkView {
     this.dirty = false;
   }
 
-  // Routes glow green by how much they carry. Baked at low resolution
-  // (soft) whenever the cords are re-cached; scaled by the glow strength
-  // when drawn.
-  renderRouteGlow(cam, dpr, W, H, paths) {
-    const cv = this.routeGlow;
-    const w = Math.max(1, Math.ceil(W * GLOW_RES)), h = Math.max(1, Math.ceil(H * GLOW_RES));
-    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
-    const c = cv.getContext('2d');
-    c.setTransform(1, 0, 0, 1, 0, 0);
-    c.clearRect(0, 0, w, h);
-    const z = cam.zoom * dpr * GLOW_RES;
-    c.setTransform(z, 0, 0, z, -cam.x * z, -cam.y * z);
-    c.lineCap = 'round';
-    c.lineJoin = 'round';
-    const px = 1 / z;
-    c.globalCompositeOperation = 'lighter';
-    // A faint base glow on every cord, stronger on thicker ones.
-    for (let k = 0; k < BUCKETS.length; k++) {
-      c.strokeStyle = `rgba(60,255,140,${0.05 + 0.025 * k})`;
-      c.lineWidth = Math.max(2 * px, BUCKETS[k].w * 2 + 2);
-      c.stroke(paths[k]);
-    }
-    if (!this.flowPaths) return;
-    for (let g = 0; g < FLOW_GROUPS; g++) {
-      const f = (g + 1) / FLOW_GROUPS;
-      c.strokeStyle = `rgba(40,255,120,${0.22 * f})`;
-      c.lineWidth = Math.max(3 * px, 3 + 6 * f);
-      c.stroke(this.flowPaths[g]);
-      c.strokeStyle = `rgba(90,255,150,${0.4 * f})`;
-      c.lineWidth = Math.max(1.5 * px, 1.2 + 2 * f);
-      c.stroke(this.flowPaths[g]);
-    }
-  }
-
-  haze(canvas, res, paths, cam, dpr, widthMul, widthAdd, alpha, W, H) {
-    const w = Math.max(1, Math.ceil(W * res)), h = Math.max(1, Math.ceil(H * res));
-    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-    const c = canvas.getContext('2d');
-    c.setTransform(1, 0, 0, 1, 0, 0);
-    c.clearRect(0, 0, w, h);
-    const z = cam.zoom * dpr * res;
-    c.setTransform(z, 0, 0, z, -cam.x * z, -cam.y * z);
-    c.lineCap = 'round';
-    c.lineJoin = 'round';
-    c.strokeStyle = `rgba(245,240,230,${alpha})`;
-    for (let k = 0; k < BUCKETS.length; k++) {
-      // Keep the haze at least a couple of screen pixels wide at any zoom.
-      c.lineWidth = Math.max(BUCKETS[k].w * widthMul + widthAdd, 3 / (cam.zoom * dpr * res) * res * 2);
-      c.stroke(paths[k]);
-    }
-  }
-
   // --- Growing tips -------------------------------------------------------------------
 
   // Each growing tip: the cord extends smoothly toward where it's heading.
@@ -549,69 +408,6 @@ export class NetworkView {
 
   // --- Foxfire glow -----------------------------------------------------------------
 
-  drawGlow(ctx, cam, dpr, now, speed, G) {
-    const W = ctx.canvas.width, H = ctx.canvas.height;
-    const breathe = 0.8 + 0.2 * Math.sin(now / 1400);
-
-    // One small, soft layer: the baked route glow, then motes and halos,
-    // scaled up onto the screen in a single pass.
-    const w = Math.max(1, Math.ceil(W * GLOW_RES)), h = Math.max(1, Math.ceil(H * GLOW_RES));
-    if (this.glow.width !== w || this.glow.height !== h) { this.glow.width = w; this.glow.height = h; }
-    const c = this.glow.getContext('2d');
-    c.setTransform(1, 0, 0, 1, 0, 0);
-    c.clearRect(0, 0, w, h);
-    if (this.routeGlow.width) {
-      const sh = this.cacheShift || { k: 1, ox: 0, oy: 0 };
-      c.globalAlpha = Math.min(1, G * breathe * 1.4);
-      c.setTransform(sh.k, 0, 0, sh.k, sh.ox * GLOW_RES, sh.oy * GLOW_RES);
-      c.drawImage(this.routeGlow, 0, 0);
-      c.globalAlpha = 1;
-    }
-    const z = cam.zoom * dpr * GLOW_RES;
-    c.setTransform(z, 0, 0, z, -cam.x * z, -cam.y * z);
-    c.lineCap = 'round';
-    const px = 1 / z;
-    const vx0 = cam.x - 10, vy0 = cam.y - 10, vx1 = cam.x + cam.vw / cam.zoom + 10, vy1 = cam.y + cam.vh / cam.zoom + 10;
-
-    // Motes of light drifting along busy routes, toward the growing tips.
-    const mo = this.motes;
-    if (mo && mo.length) {
-      const path = new Path2D();
-      for (let k = 0; k < mo.length; k += 6) {
-        if (mo[k] < vx0 || mo[k] > vx1 || mo[k + 1] < vy0 || mo[k + 1] > vy1) continue;
-        const u = (this.phase * (0.6 + mo[k + 4]) + mo[k + 5]) % 1;
-        const u0 = Math.max(0, u - 0.5);
-        const dx = mo[k + 2] - mo[k], dy = mo[k + 3] - mo[k + 1];
-        path.moveTo(mo[k] + dx * u0, mo[k + 1] + dy * u0);
-        path.lineTo(mo[k] + dx * u, mo[k + 1] + dy * u);
-      }
-      c.strokeStyle = `rgba(170,255,200,${Math.min(1, 0.6 * G)})`;
-      c.lineWidth = Math.max(1.5 * px, 2);
-      c.stroke(path);
-    }
-
-    // Soft halo around each growing front.
-    const P = this.placed;
-    if (P) {
-      const R = Math.max(7, 3 * px);
-      for (let k = 0; k < P.length; k += 7) {
-        if (!P[k + 5] || P[k + 6]) continue;
-        const x = P[k + 2], y = P[k + 3];
-        if (x < vx0 || x > vx1 || y < vy0 || y > vy1) continue;
-        c.globalAlpha = Math.min(1, G * (0.65 + 0.35 * Math.sin(now / 700 + x * 0.05)));
-        c.drawImage(this.sprite, x - R, y - R, R * 2, R * 2);
-      }
-      c.globalAlpha = 1;
-    }
-
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(this.glow, 0, 0, W, H);
-    ctx.restore();
-  }
-
   // The spore, pulsing gently until it germinates.
   drawSpore(ctx, z, now) {
     const s = this.spore;
@@ -633,20 +429,6 @@ function hash01(n) {
   let h = Math.imul(n ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
   h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0;
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-}
-
-// A soft green dot, drawn once and reused for every tip halo.
-function makeSprite() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 32;
-  const x = c.getContext('2d');
-  const g = x.createRadialGradient(16, 16, 0, 16, 16, 16);
-  g.addColorStop(0, 'rgba(120,255,170,0.45)');
-  g.addColorStop(0.5, 'rgba(90,255,150,0.15)');
-  g.addColorStop(1, 'rgba(90,255,150,0)');
-  x.fillStyle = g;
-  x.fillRect(0, 0, 32, 32);
-  return c;
 }
 
 // Joints for drawing: for each node, either one smooth pair (node, e1, e2)
