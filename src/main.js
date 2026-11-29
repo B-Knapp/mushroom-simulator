@@ -12,6 +12,8 @@ const seedEl = document.getElementById('seed');
 const debugEl = document.getElementById('debug');
 const legendEl = document.getElementById('legend');
 const resBtn = document.getElementById('resView');
+const flowBtn = document.getElementById('flowView');
+const flowLegendEl = document.getElementById('flowLegend');
 const hintEl = document.getElementById('hint');
 const speedButtons = [...document.querySelectorAll('#speeds button')];
 
@@ -63,9 +65,17 @@ function togglePause() {
 // ---- Views ----
 
 function setResourceView(on) {
+  if (on) setFlowView(false);
   renderer.resourceView = on;
   resBtn.classList.toggle('active', on);
   legendEl.classList.toggle('hidden', !on);
+}
+
+function setFlowView(on) {
+  if (on) setResourceView(false);
+  renderer.flowView = on;
+  flowBtn.classList.toggle('active', on);
+  flowLegendEl.classList.toggle('hidden', !on);
 }
 
 // ---- Planting ----
@@ -99,6 +109,7 @@ document.getElementById('fit').addEventListener('click', () => camera.fit());
 document.getElementById('newWorld').addEventListener('click', () => startWorld(randomSeed(), 'reset'));
 document.getElementById('rain').addEventListener('click', () => worker.postMessage({ type: 'rain', hours: 8 }));
 resBtn.addEventListener('click', () => setResourceView(!renderer.resourceView));
+flowBtn.addEventListener('click', () => setFlowView(!renderer.flowView));
 
 
 window.addEventListener('keydown', (e) => {
@@ -109,6 +120,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === '3') { lastNonZero = 100; setSpeed(100); }
   else if (e.key === 'f' || e.key === 'F') camera.fit();
   else if (e.key === 'r' || e.key === 'R') setResourceView(!renderer.resourceView);
+  else if (e.key === 'v' || e.key === 'V') setFlowView(!renderer.flowView);
   else if (e.key === '`') debugEl.classList.toggle('hidden');
 });
 

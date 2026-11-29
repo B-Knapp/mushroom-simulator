@@ -24,6 +24,7 @@
     <div class="group">
       <button id="rain" title="Start an 8-hour rain shower (test tool until weather arrives)">Rain</button>
       <button id="resView" title="Resource view: moisture and nutrients (R)">Resource view</button>
+      <button id="flowView" title="Flow view: how much each cord carries, and which way (V)">Flow view</button>
     </div>
     <div class="group">
       <button id="fit" title="Fit world to screen (F)">Fit</button>
@@ -39,6 +40,13 @@
   <div id="legend" class="hidden">
     <span><i class="sw water"></i>Moisture</span>
     <span><i class="sw food"></i>Nutrients</span>
+  </div>
+  <div id="flowLegend" class="legend hidden">
+    <span>Flow</span>
+    <span><i class="sw flowlo"></i>Little</span>
+    <span><i class="sw flowmid"></i>Some</span>
+    <span><i class="sw flowhi"></i>Most</span>
+    <span class="muted">Dashes run downstream</span>
   </div>
 
   <script type="module" src="src/main.js"></script>

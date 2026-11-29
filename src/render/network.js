@@ -75,6 +75,8 @@ export class NetworkView {
     this.cache = document.createElement('canvas');
     this.cctx = this.cache.getContext('2d');
     this.lastNow = 0;
+    this.flowView = false;
+    this.flowClock = 0;
     this.clear();
   }
 
@@ -173,6 +175,10 @@ export class NetworkView {
     this.segs = segs;
     this.edgeCount = n;
     this.D = D;
+    this.Q = Q;
+    let qTop = 0;
+    for (let e = 0; e < n; e++) qTop = Math.max(qTop, Math.abs(Q[e]));
+    this.qTop = qTop;
     this.nodeX = x;
     this.nodeY = y;
     this.t0 = snap.edgeT0;
@@ -190,25 +196,29 @@ export class NetworkView {
     this.lastNow = now;
     this.tickClock(state, now, dt, speed);
     this.easeThickness();
+    if (speed > 0) this.flowClock += dt;
+    const flow = this.flowView && !resourceView;
 
     if (this.edgeCount > 0) {
       const W = ctx.canvas.width, H = ctx.canvas.height;
       const camKey = `${cam.x},${cam.y},${cam.zoom}`;
       if (camKey !== this.lastCamKey) { this.lastCamKey = camKey; this.camMovedT = now; }
       const moving = now - (this.camMovedT || 0) < 140;
-      const key = `${camKey},${resourceView},${W},${H}`;
+      const key = `${camKey},${resourceView},${flow},${W},${H}`;
       // Big networks are re-cached less often; tips and glow stay live.
       const every = Math.min(1200, Math.max(CACHE_MS, this.edgeCount / 15));
       const stale = key !== this.cacheKey;
-      const needs = !this.cacheCam || this.cacheView !== resourceView || this.cache.width !== W || this.cache.height !== H ||
+      const view = resourceView ? 'res' : flow ? 'flow' : 'normal';
+      const needs = !this.cacheCam || this.cacheView !== view || this.cache.width !== W || this.cache.height !== H ||
         (stale && !moving) || (!stale && this.dirty && now - (this.cacheT || 0) > every) ||
         (!moving && this.liveCount > 2500 && now - (this.cacheT || 0) > CACHE_MS * 3) ||
         (!moving && this.thinPending && now - (this.cacheT || 0) > 120);
       if (needs) {
-        this.renderCache(cam, resourceView, dpr, W, H);
+        if (flow) this.renderFlowCache(cam, dpr, W, H);
+        else this.renderCache(cam, resourceView, dpr, W, H);
         this.cacheKey = key;
         this.cacheCam = { x: cam.x, y: cam.y, zoom: cam.zoom };
-        this.cacheView = resourceView;
+        this.cacheView = view;
         this.cacheT = now;
       }
       // Draw the cache, shifted and scaled if the camera has moved since it
@@ -224,8 +234,9 @@ export class NetworkView {
       ctx.restore();
     }
 
-    this.drawLive(ctx, cam, resourceView);
-    if (!resourceView) this.drawWithering(ctx, cam);
+    this.drawLive(ctx, cam, resourceView, flow);
+    if (flow) this.drawFlowDashes(ctx, cam);
+    else if (!resourceView) { this.drawWithering(ctx, cam); this.drawStreaming(ctx, cam); }
     this.placeTips();
     if (!resourceView) this.drawFans(ctx, cam);
     else this.drawTipLines(ctx, cam);
@@ -426,7 +437,7 @@ export class NetworkView {
 
   // Cords not yet in the cache: grown since, or still growing (drawn part
   // way along). Also records where each tip's growing cord has reached.
-  drawLive(ctx, cam, glowView) {
+  drawLive(ctx, cam, glowView, flow = false) {
     this.fronts = new Map();
     this.liveCount = 0;
     if (!this.edgeCount || this.simT === undefined) return;
@@ -440,12 +451,13 @@ export class NetworkView {
       if (t0[e] >= T) continue;
       const growing = t1[e] > T;
       const key = this.keyOf(e);
-      // Already in the cache as it looks now: nothing to do.
-      if (!growing && ck[e] === key) continue;
+      // Already in the cache as it looks now: nothing to do. (The flow view
+      // caches every finished cord.)
+      if (!growing && (flow || ck[e] === key)) continue;
       // Thinner or duller than its cached self: the old stroke would hide
       // the change, so redraw the cache soon (without it: cords that are
       // fading are drawn live until they settle).
-      if (!growing && ck[e] !== NONE && ((key % WSTEP) < (ck[e] % WSTEP) || Math.floor((key % WOODK) / WSTEP) > Math.floor((ck[e] % WOODK) / WSTEP))) this.thinPending = true;
+      if (!flow && !growing && ck[e] !== NONE && ((key % WSTEP) < (ck[e] % WSTEP) || Math.floor((key % WOODK) / WSTEP) > Math.floor((ck[e] % WOODK) / WSTEP))) this.thinPending = true;
       this.liveCount++;
       P[0] = sg[e * 4]; P[1] = sg[e * 4 + 1]; P[2] = cp[e * 4]; P[3] = cp[e * 4 + 1];
       P[4] = cp[e * 4 + 2]; P[5] = cp[e * 4 + 3]; P[6] = sg[e * 4 + 2]; P[7] = sg[e * 4 + 3];
@@ -570,6 +582,112 @@ export class NetworkView {
     this.dirty = false;
   }
 
+  // --- Flow --------------------------------------------------------------------------
+
+  // How much a cord carries, 0..1 of the busiest (square root, so smaller
+  // flows still show).
+  flowOf(e) {
+    return this.qTop > 0 ? Math.sqrt(Math.abs(this.Q[e]) / this.qTop) : 0;
+  }
+
+  // Normal view: faint specks streaming inside busy cords, downstream, faster
+  // where more flows (like cytoplasm streaming in real cords). Only on cords
+  // wide enough on screen to hold them.
+  drawStreaming(ctx, cam) {
+    if (!this.edgeCount || !this.Q) return;
+    const z = cam.zoom, sg = this.segs, cp = this.ctrl, T = this.flowClock;
+    const x0 = cam.x - 8, y0 = cam.y - 8, x1 = cam.x + cam.vw / z + 8, y1 = cam.y + cam.vh / z + 8;
+    const specks = new Path2D();
+    let count = 0;
+    for (let e = 0; e < this.edgeCount && count < 6000; e++) {
+      const f = this.flowOf(e);
+      if (f < 0.12 || this.t1[e] > this.simT) continue;
+      const lv = lvOf(this.disp[e]);
+      const w = LW[lv] * 0.85;
+      if (w * z < 1.6) continue; // too thin on screen to see inside
+      const ax = sg[e * 4], ay = sg[e * 4 + 1], bx = sg[e * 4 + 2], by = sg[e * 4 + 3];
+      if ((ax < x0 && bx < x0) || (ax > x1 && bx > x1) || (ay < y0 && by < y0) || (ay > y1 && by > y1)) continue;
+      const len = Math.hypot(bx - ax, by - ay) || 1;
+      const fwd = this.Q[e] > 0; // positive flow runs from a to b
+      const n = Math.max(1, Math.round(len / 4 * f));
+      const v = (1.5 + 7 * f) / len; // cord lengths per real second
+      const ph = hash01(this.ids[e] * 2654435761);
+      const r = Math.max(0.12, w * 0.28);
+      for (let k = 0; k < n; k++) {
+        let u = (ph + k / n + T * v) % 1;
+        if (!fwd) u = 1 - u;
+        const [px, py] = cubicAt(ax, ay, cp[e * 4], cp[e * 4 + 1], cp[e * 4 + 2], cp[e * 4 + 3], bx, by, u);
+        specks.moveTo(px + r, py);
+        specks.arc(px, py, r, 0, Math.PI * 2);
+        count++;
+      }
+    }
+    if (!count) return;
+    ctx.fillStyle = 'rgba(255,252,244,0.38)';
+    ctx.fill(specks);
+  }
+
+  // Flow view: every cord coloured by how much it carries.
+  renderFlowCache(cam, dpr, W, H) {
+    if (this.cache.width !== W || this.cache.height !== H) { this.cache.width = W; this.cache.height = H; }
+    const c = this.cctx;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, W, H);
+    const z = cam.zoom * dpr, m = 16 / cam.zoom;
+    const x0 = cam.x - m, y0 = cam.y - m, x1 = cam.x + cam.vw / cam.zoom + m, y1 = cam.y + cam.vh / cam.zoom + m;
+    const sg = this.segs, cp = this.ctrl, T = this.simT === undefined ? Infinity : this.simT;
+    this.cacheSimT = T;
+    const paths = new Map();
+    for (let e = 0; e < this.edgeCount; e++) {
+      if (this.t1[e] > T) continue;
+      const ax = sg[e * 4], ay = sg[e * 4 + 1], bx = sg[e * 4 + 2], by = sg[e * 4 + 3];
+      if ((ax < x0 && bx < x0) || (ax > x1 && bx > x1) || (ay < y0 && by < y0) || (ay > y1 && by > y1)) continue;
+      const key = Math.round(this.flowOf(e) * 10) * 100 + Math.min(99, lvOf(this.disp[e]) >> 2);
+      let p = paths.get(key);
+      if (!p) paths.set(key, (p = new Path2D()));
+      p.moveTo(ax, ay);
+      p.bezierCurveTo(cp[e * 4], cp[e * 4 + 1], cp[e * 4 + 2], cp[e * 4 + 3], bx, by);
+    }
+    c.setTransform(z, 0, 0, z, -cam.x * z, -cam.y * z);
+    c.lineCap = 'round';
+    for (const key of [...paths.keys()].sort((a, b) => a - b)) {
+      const f = Math.floor(key / 100) / 10, lv = (key % 100) << 2;
+      c.strokeStyle = f < 0.05 ? 'rgba(150,150,160,0.35)' : `rgba(${flowColour(f)},0.55)`;
+      c.lineWidth = Math.max(LW[lv] * 1.1, 0.9 / cam.zoom);
+      c.stroke(paths.get(key));
+    }
+    this.dirty = false;
+  }
+
+  // Flow view: moving dashes show direction, faster where more flows.
+  drawFlowDashes(ctx, cam) {
+    if (!this.edgeCount || !this.Q) return;
+    const z = cam.zoom, sg = this.segs, cp = this.ctrl;
+    const x0 = cam.x - 8, y0 = cam.y - 8, x1 = cam.x + cam.vw / z + 8, y1 = cam.y + cam.vh / z + 8;
+    const G = 6, groups = Array.from({ length: G }, () => new Path2D());
+    for (let e = 0; e < this.edgeCount; e++) {
+      const f = this.flowOf(e);
+      if (f < 0.05 || this.t1[e] > this.simT) continue;
+      const ax = sg[e * 4], ay = sg[e * 4 + 1], bx = sg[e * 4 + 2], by = sg[e * 4 + 3];
+      if ((ax < x0 && bx < x0) || (ax > x1 && bx > x1) || (ay < y0 && by < y0) || (ay > y1 && by > y1)) continue;
+      const p = groups[Math.min(G - 1, Math.floor(f * G))];
+      // Drawn from upstream to downstream so the dashes run with the flow.
+      if (this.Q[e] > 0) { p.moveTo(ax, ay); p.bezierCurveTo(cp[e * 4], cp[e * 4 + 1], cp[e * 4 + 2], cp[e * 4 + 3], bx, by); }
+      else { p.moveTo(bx, by); p.bezierCurveTo(cp[e * 4 + 2], cp[e * 4 + 3], cp[e * 4], cp[e * 4 + 1], ax, ay); }
+    }
+    ctx.lineCap = 'butt';
+    for (let g = 0; g < G; g++) {
+      const f = (g + 0.5) / G;
+      ctx.strokeStyle = `rgba(${flowColour(f)},0.95)`;
+      ctx.lineWidth = Math.max(0.5, (0.8 + 1.4 * f) / z);
+      ctx.setLineDash([4 / z, 6 / z]);
+      ctx.lineDashOffset = -this.flowClock * (12 + 40 * f) / z;
+      ctx.stroke(groups[g]);
+    }
+    ctx.setLineDash([]);
+    ctx.lineCap = 'round';
+  }
+
   // --- Growing tips -------------------------------------------------------------------
 
   // Each growing tip: the cord extends smoothly toward where it's heading.
@@ -644,6 +762,18 @@ function endDir(ax, ay, dx, dy) {
   const w = (h - 0.5) * WOBBLE;
   const c = Math.cos(w), s = Math.sin(w);
   return [(dx * c - dy * s) / L, (dx * s + dy * c) / L];
+}
+
+// Flow colour: blue (little) through green to orange (most).
+function flowColour(f) {
+  const stops = [[80, 140, 235], [110, 220, 170], [255, 170, 60]];
+  const t = Math.max(0, Math.min(1, f)) * 2, i = Math.min(1, Math.floor(t)), u = t - i;
+  return stops[i].map((v, k) => Math.round(v + (stops[i + 1][k] - v) * u)).join(',');
+}
+
+function cubicAt(ax, ay, c1x, c1y, c2x, c2y, bx, by, t) {
+  const m = 1 - t, a = m * m * m, b = 3 * m * m * t, c = 3 * m * t * t, d = t * t * t;
+  return [a * ax + b * c1x + c * c2x + d * bx, a * ay + b * c1y + c * c2y + d * by];
 }
 
 // The part of a cubic curve (P: p0, c1, c2, p3) from its start to t.

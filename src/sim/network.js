@@ -34,8 +34,8 @@ const FED_BRANCH = 4;        // up to 5x branching when well fed and well suppli
 const MAX_TIPS = 500;
 const CROWD_LIMIT = 5;       // nodes per cell above which tips won't branch
 const FUSE_RADIUS = 4.5;
-const FUSE_CHANCE = 0.65;
-const CROSS_FUSE_CHANCE = 0.4; // a tip meeting a cord across its path fuses (else turns aside)
+const FUSE_CHANCE = 0.4; 
+const CROSS_FUSE_CHANCE = 0.3; // a tip meeting a cord across its path fuses (else grows past)
 const FUSE_MIN_SEGS = 6;     // a new tip can't fuse until it has grown this far
 
 // The slow step (feeding, routes, upkeep, adaptation) runs with the
@@ -46,7 +46,8 @@ const SLOW_H = (ENV_EVERY_TICKS * SIM_DT_MIN) / 60;
 const ABSORB = 0.02;         // per node, scaled by nutrient^1.5 and wetness
 const ABSORB_YIELD = 6;      // biomass per unit of soil nutrient
 const FOOD_RATE = 0.0035;    // food stock digested per node in food
-const FOOD_YIELD = 6;        // biomass per unit of food stock
+const FOOD_YIELD = 6;
+const FULL_DIGEST = 0.4;     // digestion rate while the store is full (surplus respired)        // biomass per unit of food stock
 const STORE_BASE = 30;       // biomass the network can hold, plus...
 const STORE_PER_EDGE = 0.3;  // ...this much per cord
 const UPKEEP = 0.00025;      // biomass per unit thickness per segment length
@@ -282,19 +283,22 @@ function feed(net) {
   const n = w.nutrient, m = w.moisture, food = w.food, stock = w.cellStock;
   const cap = storeCap(net);
   for (let i = 0; i < net.nodeCount; i++) {
-    if (net.pool >= cap) break; // full: no more uptake this step
     if (!net.nAlive[i]) continue;
+    // A full store stops uptake from the soil, but food keeps being broken
+    // down (more slowly) by the enzymes already out there; the surplus is
+    // respired away, not stored.
+    const full = net.pool >= cap;
     const c = cellAt(net.nx[i], net.ny[i]);
     if (c < 0) continue;
     const wet = Math.min(1, m[c] / Math.max(0.2, FC[w.type[c]]));
     const fid = food[c];
     if (fid !== -1 && stock[c] > 0) {
-      const take = Math.min(stock[c], FOOD_RATE * SLOW_H * wet);
+      const take = Math.min(stock[c], FOOD_RATE * SLOW_H * wet * (full ? FULL_DIGEST : 1));
       stock[c] -= take;
       w.foods[fid].stock -= take;
-      net.pool += take * FOOD_YIELD;
+      net.pool = Math.min(Math.max(net.pool, cap), net.pool + take * FOOD_YIELD);
       if (!w.crumbled[c]) crumbleCell(net, c);
-    } else if (n[c] > 0.002) {
+    } else if (!full && n[c] > 0.002) {
       const take = Math.min(n[c], ABSORB * SLOW_H * n[c] * Math.sqrt(n[c]) * wet);
       n[c] -= take;
       net.pool += take * ABSORB_YIELD;
@@ -585,13 +589,16 @@ function settleLevel(net, gx, fid) {
   const w = net.world;
   const col = aboveCols(net, fid).get(gx);
   if (!col) return null;
-  let eatenSum = 0, cells = 0;
+  // By mass: the share of these columns' food that's gone, so material
+  // that settles downward still holds the surface up.
+  let left = 0, cells = 0;
   for (let x = gx - SETTLE_SPAN; x <= gx + SETTLE_SPAN; x++) {
     const o = aboveCols(net, fid).get(x);
     if (!o) continue;
-    for (const k of o.cells) { eatenSum += 1 - Math.max(0, w.cellStock[k]) / w.foods[fid].perCell; cells++; }
+    for (const k of o.cells) { left += Math.max(0, w.cellStock[k]); cells++; }
   }
-  return { first: col.first, n: col.cells.length, cells: col.cells, level: (eatenSum / cells) * col.cells.length };
+  const eaten = Math.max(0, 1 - left / (cells * w.foods[fid].perCell));
+  return { first: col.first, n: col.cells.length, cells: col.cells, level: eaten * col.cells.length };
 }
 
 function settleColumn(net, gx, fid) {
@@ -605,6 +612,13 @@ function settleColumn(net, gx, fid) {
     w.crumbled[k] = 1;
     w.gone[k] = 1;
     net.goneDirty = true;
+    // What was left in it settles onto the wood below (the bottom cell's
+    // remainder falls away with it).
+    if (w.cellStock[k] > 0) {
+      if (r + 1 < s.n) w.cellStock[s.cells[r + 1]] += w.cellStock[k];
+      else w.foods[fid].stock -= w.cellStock[k];
+      w.cellStock[k] = 0;
+    }
   }
 }
 
@@ -730,34 +744,23 @@ function chooseDirection(net, tip, x, y, rng) {
 
 // Settle the coming segment, so what's drawn while it grows is exactly
 // where it ends up:
-// - If it would cross another cord, the tip meets that cord: usually it
-//   grows to the cord's nearer point and fuses there (anastomosis), and
-//   stops; otherwise it turns to a way that doesn't cross, and fuses after
-//   all if there is none. Threads never pass through each other.
-// - If it would end right next to another thread, it heads for that
-//   thread's node and fuses with it.
+// - Heading into food, it just grows: nothing stops a tip reaching food.
+// - If it would cross another cord, it sometimes meets it: grows to the
+//   cord's nearer point, fuses there (anastomosis) and stops. Otherwise it
+//   grows past (hyphae aren't all in one plane), so cords never wall off
+//   what lies beyond them.
+// - If it would end right next to another thread, it may head for that
+//   thread's node and fuse with it.
 // - Otherwise it's a normal segment.
 function planSegment(net, tip, x, y, rng) {
   tip.fuseTo = -1;
   tip.segLen = SEG;
   const w = net.world;
-  const end = (a) => [x + Math.cos(a) * SEG, y + Math.sin(a) * SEG];
-  let [px, py] = end(tip.ang);
+  const px = x + Math.cos(tip.ang) * SEG, py = y + Math.sin(tip.ang) * SEG;
+  const pc = cellAt(px, py);
+  if (pc >= 0 && w.food[pc] !== -1 && w.cellStock[pc] > 0) return;
   const hit = findCrossing(net, tip, x, y, px, py);
-  if (hit) {
-    if (rng() >= CROSS_FUSE_CHANCE) {
-      // Try to turn aside instead, the smallest turn first.
-      for (const d of [0.22, -0.22, 0.45, -0.45, 0.7, -0.7]) {
-        const [qx, qy] = end(tip.ang + d);
-        if (passable(w, qx, qy) && !findCrossing(net, tip, x, y, qx, qy)) {
-          tip.ang += d;
-          [px, py] = [qx, qy];
-          return planNear(net, tip, x, y, px, py, rng);
-        }
-      }
-    }
-    return fuseWith(net, tip, x, y, hit.j);
-  }
+  if (hit && rng() < CROSS_FUSE_CHANCE) return fuseWith(net, tip, x, y, hit.j);
   return planNear(net, tip, x, y, px, py, rng);
 }
 

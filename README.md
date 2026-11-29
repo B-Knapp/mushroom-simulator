@@ -25,6 +25,7 @@ Then open http://localhost:8000. Add `?seed=1234` to load a specific world.
 | 1 / 2 / 3 | 1× / 10× / 100× speed |
 | F | Fit the world to the screen |
 | R | Resource view (moisture in blue, nutrients in amber) |
+| V | Flow view (how much each cord carries: blue little, green some, orange most; dashes run downstream) |
 | ` | Toggle the debug overlay |
 
 At 1×, one real second is one simulated hour. The Rain button starts an 8-hour shower (a test tool until weather arrives in Phase 4).

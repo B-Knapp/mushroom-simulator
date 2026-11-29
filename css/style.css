@@ -83,7 +83,7 @@ button.active {
 }
 #debug.hidden { display: none; }
 
-#legend {
+#legend, .legend {
   position: absolute;
   right: 10px;
   bottom: 10px;
@@ -94,8 +94,8 @@ button.active {
   border-radius: 6px;
   pointer-events: none;
 }
-#legend.hidden { display: none; }
-#legend span { display: flex; align-items: center; gap: 6px; }
+#legend.hidden, .legend.hidden { display: none; }
+#legend span, .legend span { display: flex; align-items: center; gap: 6px; }
 .sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
 .sw.water { background: #2f7dff; box-shadow: 0 0 6px #2f7dff; }
 .sw.food { background: #ffae3c; box-shadow: 0 0 6px #ffae3c; }
@@ -118,3 +118,8 @@ button.active {
 
 .glow { display: flex; align-items: center; gap: 6px; margin-left: 6px; color: #d8c9ad; }
 .glow input { width: 90px; accent-color: #8dffb8; }
+
+.sw.flowlo { background: rgb(80,140,235); }
+.sw.flowmid { background: rgb(110,220,170); }
+.sw.flowhi { background: rgb(255,170,60); }
+.legend .muted { opacity: 0.65; }
