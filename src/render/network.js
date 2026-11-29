@@ -45,14 +45,27 @@ const LW = new Float32Array(NL), LA = new Float32Array(NL);
   }
 }
 const lvOf = (d) => Math.max(0, Math.min(NL - 1, Math.round(d * 10)));
-// Drawing styles: 0..40 cord at that level, 100+level the same inside the
-// log (fainter), 200+n a failing cord (n = 1..3), 255 not drawn in the cache.
-const WOODK = 100, WITHERK = 200, NONE = 255;
+// Drawing style of a cord: thickness level (0..40), plus WSTEP * how far
+// it has withered (0..6), plus WOODK if it's inside the log (fainter).
+// NONE: not drawn in the cache.
+const WSTEP = 50, WSTEPS = 6, WOODK = 1000, NONE = 65535;
+const WITHER_RATE = 1 / 8; // withering shown per sim hour (0..1)
+const GREY = [156, 148, 138];
 // Drawn thickness eases toward the real one (thickness units per sim hour).
 const RATE_UP = 0.4, RATE_DOWN = 0.25;
 // A cord waits to thicken until the one behind it is within this much of
 // its own target, so thickening travels outward from the base.
 const WAVE_LAG = 0.15;
+// Cords are drawn opaque, in colours pre-mixed with a typical soil tone
+// (as if see-through). A cord whose look changes is drawn again on top of
+// its cached self; opaque strokes cover it exactly instead of adding up and
+// flashing brighter.
+const SOIL_TONE = [58, 41, 31];
+const CREAM = [236, 226, 206];
+const mixed = (rgb, a) => `rgb(${SOIL_TONE.map((s, i) => Math.round(s + (rgb[i] - s) * a)).join(',')})`;
+// Most the drawn thickness may change in one frame, so it stays smooth at
+// high speed.
+const MAX_STEP = 0.03;
 const CACHE_MS = 66;
 
 export class NetworkView {
@@ -80,6 +93,7 @@ export class NetworkView {
     this.ids = null;
     this.disp = null;      // drawn thickness per cord
     this.cachedKey = null; // style each cord was drawn with in the cache
+    this.dispW = null;     // drawn withering per cord, 0..1
     this.lastSimT = undefined;
   }
 
@@ -121,15 +135,17 @@ export class NetworkView {
     for (let e = 0; e < n; e++) { const p = inEdge[a[e]]; parentE[e] = p !== e ? p : -1; }
     this.parentE = parentE;
     // Carry each cord's drawn thickness and cache state over by its id.
-    const ids = snap.edgeId, disp = new Float32Array(n), cachedKey = new Uint8Array(n).fill(NONE);
-    const oIds = this.ids, oDisp = this.disp, oKey = this.cachedKey;
+    const ids = snap.edgeId, disp = new Float32Array(n), dispW = new Float32Array(n);
+    const cachedKey = new Uint16Array(n).fill(NONE);
+    const oIds = this.ids, oDisp = this.disp, oW = this.dispW, oKey = this.cachedKey;
     for (let e = 0, o = 0; e < n; e++) {
       while (oIds && o < oIds.length && oIds[o] < ids[e]) o++;
-      if (oIds && o < oIds.length && oIds[o] === ids[e]) { disp[e] = oDisp[o]; cachedKey[e] = oKey[o]; }
+      if (oIds && o < oIds.length && oIds[o] === ids[e]) { disp[e] = oDisp[o]; dispW[e] = oW[o]; cachedKey[e] = oKey[o]; }
       else disp[e] = D[e];
     }
     this.ids = ids;
     this.disp = disp;
+    this.dispW = dispW;
     this.cachedKey = cachedKey;
     this.ea = a;
     this.tout = tout;
@@ -144,10 +160,10 @@ export class NetworkView {
     }
     // How far each idle cord has withered (0 healthy .. 3 nearly dead):
     // it carries nothing, is past its first day, and has thinned.
-    const wl = new Uint8Array(n);
+    const wl = new Float32Array(n);
     for (let e = 0; e < n; e++) {
       if (Math.abs(Q[e]) > 0.02 || snap.minute - snap.edgeT1[e] < 1440) continue;
-      wl[e] = Math.max(0, Math.min(3, Math.ceil((0.56 - D[e]) / 0.16 * 3)));
+      wl[e] = Math.max(0, Math.min(1, (0.58 - D[e]) / 0.18));
     }
     this.wither = wl;
     if (snap.dying && snap.dying.length) this.addDying(snap.dying, segs, n, snap.minute);
@@ -184,7 +200,8 @@ export class NetworkView {
       const stale = key !== this.cacheKey;
       const needs = !this.cacheCam || this.cacheView !== resourceView || this.cache.width !== W || this.cache.height !== H ||
         (stale && !moving) || (!stale && this.dirty && now - (this.cacheT || 0) > every) ||
-        (!moving && this.liveCount > 2500 && now - (this.cacheT || 0) > CACHE_MS * 3);
+        (!moving && this.liveCount > 2500 && now - (this.cacheT || 0) > CACHE_MS * 3) ||
+        (!moving && this.thinPending && now - (this.cacheT || 0) > 250);
       if (needs) {
         this.renderCache(cam, resourceView, dpr, W, H);
         this.cacheKey = key;
@@ -331,7 +348,8 @@ export class NetworkView {
     const dtH = this.lastSimT === undefined ? 0 : Math.max(0, Math.min(240, T - this.lastSimT)) / 60;
     this.lastSimT = T;
     if (dtH <= 0) return;
-    const disp = this.disp, D = this.D, par = this.parentE, up = RATE_UP * dtH, down = RATE_DOWN * dtH;
+    const disp = this.disp, D = this.D, par = this.parentE;
+    const up = Math.min(MAX_STEP, RATE_UP * dtH), down = Math.min(MAX_STEP, RATE_DOWN * dtH);
     for (let e = 0; e < this.edgeCount; e++) {
       const cur = disp[e], target = D[e];
       if (cur < target) {
@@ -343,26 +361,24 @@ export class NetworkView {
         disp[e] = Math.max(target, cur - down);
       }
     }
+    const dw = this.dispW, wt = this.wither, step = Math.min(MAX_STEP, WITHER_RATE * dtH);
+    for (let e = 0; e < this.edgeCount; e++) {
+      const c = dw[e], t = wt[e];
+      if (c < t) dw[e] = Math.min(t, c + step);
+      else if (c > t) dw[e] = Math.max(t, c - step);
+    }
   }
 
   // Style a cord is drawn with right now (see the keys above).
   keyOf(e) {
-    const w = this.wither[e];
-    if (w) return WITHERK + w;
-    const lv = lvOf(this.disp[e]);
-    return this.woodNode && this.woodNode[this.ea[e]] ? WOODK + lv : lv;
+    const k = lvOf(this.disp[e]) + WSTEP * Math.round(this.dispW[e] * WSTEPS);
+    return this.woodNode && this.woodNode[this.ea[e]] ? WOODK + k : k;
   }
 
   strokeKey(c, key, path, z, glowView) {
-    if (key >= WITHERK) {
-      if (glowView) return;
-      const f = (key - WITHERK) / 3;
-      c.strokeStyle = `rgba(${226 - 70 * f | 0},${214 - 66 * f | 0},${194 - 56 * f | 0},${0.3 - 0.08 * f})`;
-      c.lineWidth = Math.max(0.2, 0.32 / z);
-      c.stroke(path);
-      return;
-    }
-    const wood = key >= WOODK, lv = wood ? key - WOODK : key;
+    const wood = key >= WOODK, k = wood ? key - WOODK : key;
+    const lv = k % WSTEP, wf = Math.floor(k / WSTEP) / WSTEPS;
+    if (glowView && wf > 0.5) return;
     const w = Math.max(LW[lv] * 0.85, (0.3 + 0.018 * lv) / z);
     if (glowView) {
       c.strokeStyle = `rgba(150,255,225,${LA[lv]})`;
@@ -370,13 +386,17 @@ export class NetworkView {
       c.stroke(path);
       return;
     }
-    c.strokeStyle = `rgba(236,226,206,${LA[lv] * (wood ? 0.35 : 0.9)})`;
+    // Failing cords go a duller grey and fainter.
+    const a = LA[lv] * (wood ? 0.35 : 0.9) * (1 - 0.35 * wf);
+    const col = CREAM.map((v, i) => v + (GREY[i] - v) * wf);
+    c.strokeStyle = mixed(col, a);
     c.lineWidth = w;
     c.stroke(path);
     // Thick cords: a brighter strand down the middle gives them body,
     // fading in as they thicken.
-    if (!wood && lv >= 15) {
-      c.strokeStyle = `rgba(255,251,242,${0.22 * Math.min(1, (lv - 15) / 5)})`;
+    if (!wood && lv >= 15 && wf < 0.5) {
+      const k = 0.22 * Math.min(1, (lv - 15) / 5) * (1 - 2 * wf);
+      c.strokeStyle = mixed(col.map((v, i) => v + ([255, 251, 242][i] - v) * k), a + (1 - a) * k);
       c.lineWidth = w * 0.35;
       c.stroke(path);
     }
@@ -420,6 +440,9 @@ export class NetworkView {
       const key = this.keyOf(e);
       // Already in the cache as it looks now: nothing to do.
       if (!growing && ck[e] === key) continue;
+      // Thinner than its cached self: the cache needs redrawing soon, as
+      // the wider old stroke still shows underneath.
+      if (!growing && ck[e] !== NONE && ((key % WSTEP) < (ck[e] % WSTEP) || (key % WOODK) / WSTEP > (ck[e] % WOODK) / WSTEP + 0.5)) this.thinPending = true;
       this.liveCount++;
       P[0] = sg[e * 4]; P[1] = sg[e * 4 + 1]; P[2] = cp[e * 4]; P[3] = cp[e * 4 + 1];
       P[4] = cp[e * 4 + 2]; P[5] = cp[e * 4 + 3]; P[6] = sg[e * 4 + 2]; P[7] = sg[e * 4 + 3];
@@ -517,6 +540,7 @@ export class NetworkView {
     const sg = this.segs, cp = this.ctrl, ck = this.cachedKey;
     const T = this.simT === undefined ? Infinity : this.simT;
     this.cacheSimT = T;
+    this.thinPending = false;
     const t1 = this.t1;
     const paths = new Map();
     for (let e = 0; e < this.edgeCount; e++) {
