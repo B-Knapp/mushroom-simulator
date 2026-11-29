@@ -4,6 +4,7 @@
 import { WORLD_W, WORLD_H, CELL, GW } from './config.js';
 import { Overlays } from './render/overlays.js';
 import { NetworkView } from './render/network.js';
+import { AIR } from './soilTypes.js';
 
 export class Renderer {
   constructor(canvas, camera) {
@@ -34,6 +35,19 @@ export class Renderer {
     this.foodLayer = baked.food;
     this.overlays.setWorld(world, baked.food);
     this.network.setWorld(world);
+    // The open air above the ground (the only part that night darkens):
+    // down to the first non-air cell in each column.
+    const sky = new Path2D();
+    sky.moveTo(0, 0);
+    for (let gx = 0; gx < GW; gx++) {
+      let gy = 0;
+      while (gy < world.type.length / GW && world.type[gy * GW + gx] === AIR) gy++;
+      sky.lineTo(gx * CELL, gy * CELL);
+      sky.lineTo((gx + 1) * CELL, gy * CELL);
+    }
+    sky.lineTo(WORLD_W, 0);
+    sky.closePath();
+    this.sky = sky;
   }
 
   clearWorld() {
@@ -78,9 +92,10 @@ export class Renderer {
       ctx.drawImage(this.overlays.wet.canvas, 0, 0, WORLD_W, WORLD_H);
     }
 
-    // Day and night: the world dims after dusk. At high speed a day flashes
-    // by in moments, so the cycle fades to a steady light (eased, so
-    // changing speed doesn't jump).
+    // Day and night: the sky and surface dim after dusk; the soil doesn't
+    // see daylight, so it stays as it is. At high speed a day flashes by in
+    // moments, so the cycle fades to a steady light (eased, so changing
+    // speed doesn't jump).
     const speed = state ? state.speed : 0;
     const ampTarget = speed > 0 ? 1 / (1 + Math.pow(speed / 4, 2)) : (this.dayAmp ?? 1);
     const dtR = this.lastDraw ? Math.min(0.1, (now - this.lastDraw) / 1000) : 0;
@@ -88,9 +103,9 @@ export class Renderer {
     this.dayAmp = this.dayAmp === undefined ? ampTarget : this.dayAmp + (ampTarget - this.dayAmp) * Math.min(1, dtR * 2);
     const raw = state ? nightFactor(state.minute) : 0;
     const night = NIGHT_MEAN + (raw - NIGHT_MEAN) * this.dayAmp;
-    if (!this.resourceView && night > 0.01) {
-      ctx.fillStyle = `rgba(6,9,18,${0.32 * night})`;
-      ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+    if (!this.resourceView && night > 0.01 && this.sky) {
+      ctx.fillStyle = `rgba(6,9,18,${0.5 * night})`;
+      ctx.fill(this.sky);
     }
 
     this.network.draw(ctx, cam, this.resourceView, now, dpr, state ? state.speed : 0, night, state);
