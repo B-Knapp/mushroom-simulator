@@ -91,6 +91,7 @@ export function createNetwork(world) {
     nOwner: new Int32Array(cap), nSeq: new Int32Array(cap),
     nIn: new Int32Array(cap), // the cord that grew to this node (-1: none)
     nFuse: new Int32Array(cap), // a fusion cord that grew out of this node (-1: none)
+    nComp: new Int32Array(cap), // which piece of the colony the node belongs to
     nBorn: new Float32Array(cap),
     nDeg: new Int16Array(cap), nAlive: new Uint8Array(cap),
     next: new Int32Array(cap),
@@ -111,7 +112,12 @@ export function createNetwork(world) {
     scent: new Float32Array(SW * SH),
     tips: [],
     nextTipId: 1,
-    pool: 0,
+    pool: 0,         // total reserves (sum over pieces), for display
+    // Each separate piece of the colony keeps its own reserves: a piece cut
+    // off from food can't draw on food found elsewhere.
+    pools: [0],      // reserves per piece
+    caps: [STORE_BASE], // storage per piece
+    pieces: 1,       // pieces with at least one cord
     root: -1,
     spore: null,
     fusions: 0,
@@ -146,6 +152,8 @@ function germinate(net, rng, minute) {
   net.minute = minute;
   const root = addNode(net, s.x, s.y, 0, 0, minute);
   net.root = root;
+  net.pools = [SPORE_RESERVE];
+  net.caps = [STORE_BASE];
   net.pool = SPORE_RESERVE;
   const n = 4;
   const a0 = rng() * Math.PI * 2;
@@ -178,7 +186,8 @@ export function stepNetwork(net, rng, minute) {
     tip.dormant = f < 0.05;
     // Growth needs biomass in the store, and is slower at the end of a
     // long, thin supply line.
-    tip.starved = net.pool < SEG_COST;
+    const piece = net.nComp[tip.node];
+    tip.starved = (net.pools[piece] || 0) < SEG_COST;
     tip.rate = tip.dormant || tip.starved ? 0 : BASE_SPEED * f * tip.eff; // units/hour
     // How long it's been stalled, so brief stalls don't make it flicker.
     tip.idleH = tip.rate === 0 ? (tip.idleH || 0) + dtH : 0;
@@ -220,6 +229,7 @@ export function stepNetwork(net, rng, minute) {
     // Extend. A new cord starts a little thinner than the one behind it.
     tip.segs++;
     const nd = addNode(net, px, py, tip.id, tip.segs, minute);
+    net.nComp[nd] = net.nComp[tip.node];
     const ne = addEdge(net, tip.node, nd, segLen, minute);
     net.nIn[nd] = ne;
     setEdgeTiming(net, ne, t0, t1, tip.id);
@@ -227,7 +237,7 @@ export function stepNetwork(net, rng, minute) {
     tip.lastEdge = ne;
     tip.node = nd;
     tip.spent += SEG_COST;
-    net.pool -= SEG_COST;
+    net.pools[net.nComp[tip.node]] -= SEG_COST;
     net.version++;
     // Pick the direction of the next segment now, sensing ahead.
     if (!chooseDirection(net, tip, px, py, rng)) tip.blocked++;
@@ -237,7 +247,8 @@ export function stepNetwork(net, rng, minute) {
     const pc = cellAt(px, py);
     if (active < MAX_TIPS && pc >= 0 && net.density[pc] < CROWD_LIMIT && tip.segs - tip.lastBranch > 2) {
       const inFood = w.food[pc] !== -1 && w.cellStock[pc] > 0;
-      const fed = 1 + FED_BRANCH * Math.min(1, net.pool / storeCap(net)) * tip.eff;
+      const pc2 = net.nComp[nd];
+      const fed = 1 + FED_BRANCH * Math.min(1, (net.pools[pc2] || 0) / (net.caps[pc2] || STORE_BASE)) * tip.eff;
       const p = (BRANCH_BASE + BRANCH_RICH * w.nutrient[pc] + (inFood ? BRANCH_FOOD : 0)) * fed;
       if (rng() < p) {
         const side = rng() < 0.5 ? -1 : 1;
@@ -268,12 +279,54 @@ export function hourlyNetwork(net, rng, minute) {
   }
   net.hours += SLOW_H;
 
+  findPieces(net);
   feed(net);
   if (net.slowSteps++ % ROUTE_EVERY === 0) route(net);
   upkeepAndAdapt(net, minute);
   if (net.hours % SCENT_EVERY_H < SLOW_H) computeScent(net);
   if (net.deadEdges > 256 && net.deadEdges > net.edgeCount * 0.2) compactEdges(net);
   if (net.deadNodes > 2048 && net.deadNodes > net.nodeCount * 0.35) compactNodes(net);
+  net.pool = 0;
+  for (const p of net.pools) net.pool += p;
+}
+
+// Which separate piece each node belongs to. A piece that has split shares
+// its reserves out by size; pieces that have fused pool theirs.
+function findPieces(net) {
+  const N = net.nodeCount;
+  const par = new Int32Array(N);
+  for (let i = 0; i < N; i++) par[i] = i;
+  const find = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  for (let e = 0; e < net.edgeCount; e++) {
+    if (net.ea[e] < 0) continue;
+    const a = find(net.ea[e]), b = find(net.eb[e]);
+    if (a !== b) par[a] = b;
+  }
+  const id = new Int32Array(N).fill(-1);
+  let k = 0;
+  const oldCount = new Map(), share = new Map();
+  const newComp = new Int32Array(N);
+  for (let i = 0; i < N; i++) {
+    if (!net.nAlive[i]) continue;
+    const r = find(i);
+    if (id[r] < 0) id[r] = k++;
+    const nc = id[r], oc = net.nComp[i];
+    newComp[i] = nc;
+    oldCount.set(oc, (oldCount.get(oc) || 0) + 1);
+    const key = oc * 1e6 + nc;
+    share.set(key, (share.get(key) || 0) + 1);
+  }
+  const pools = new Array(k).fill(0);
+  for (const [key, cnt] of share) {
+    const oc = Math.floor(key / 1e6), nc = key % 1e6;
+    pools[nc] += (net.pools[oc] || 0) * cnt / oldCount.get(oc);
+  }
+  const edges = new Array(k).fill(0);
+  for (let e = 0; e < net.edgeCount; e++) if (net.ea[e] >= 0) edges[newComp[net.ea[e]]]++;
+  net.caps = edges.map((n) => STORE_BASE + n * STORE_PER_EDGE);
+  net.pools = pools;
+  net.pieces = edges.filter((n) => n > 0).length;
+  for (let i = 0; i < N; i++) if (net.nAlive[i]) net.nComp[i] = newComp[i];
 }
 
 // Nodes absorb from their cell; inside wood or leaf litter they digest the
@@ -281,13 +334,13 @@ export function hourlyNetwork(net, rng, minute) {
 function feed(net) {
   const w = net.world;
   const n = w.nutrient, m = w.moisture, food = w.food, stock = w.cellStock;
-  const cap = storeCap(net);
   for (let i = 0; i < net.nodeCount; i++) {
     if (!net.nAlive[i]) continue;
+    const k = net.nComp[i], cap = net.caps[k] || STORE_BASE;
     // A full store stops uptake from the soil, but food keeps being broken
     // down (more slowly) by the enzymes already out there; the surplus is
     // respired away, not stored.
-    const full = net.pool >= cap;
+    const full = net.pools[k] >= cap;
     const c = cellAt(net.nx[i], net.ny[i]);
     if (c < 0) continue;
     const wet = Math.min(1, m[c] / Math.max(0.2, FC[w.type[c]]));
@@ -296,12 +349,12 @@ function feed(net) {
       const take = Math.min(stock[c], FOOD_RATE * SLOW_H * wet * (full ? FULL_DIGEST : 1));
       stock[c] -= take;
       w.foods[fid].stock -= take;
-      net.pool = Math.min(Math.max(net.pool, cap), net.pool + take * FOOD_YIELD);
+      net.pools[k] = Math.min(Math.max(net.pools[k], cap), net.pools[k] + take * FOOD_YIELD);
       if (!w.crumbled[c]) crumbleCell(net, c);
     } else if (!full && n[c] > 0.002) {
       const take = Math.min(n[c], ABSORB * SLOW_H * n[c] * Math.sqrt(n[c]) * wet);
       n[c] -= take;
-      net.pool += take * ABSORB_YIELD;
+      net.pools[k] += take * ABSORB_YIELD;
     }
   }
 }
@@ -380,13 +433,17 @@ function route(net) {
 
 function upkeepAndAdapt(net, minute) {
   const { ea, eD, eQ, eLen, eBorn } = net;
-  // Upkeep: living cords cost something to maintain. If the store can't
-  // pay, everything starts to wither.
-  let cost = 0;
-  for (let e = 0; e < net.edgeCount; e++) if (ea[e] >= 0) cost += eD[e] * eLen[e];
-  cost *= (UPKEEP * SLOW_H) / SEG;
-  const starving = cost > net.pool;
-  net.pool = Math.max(0, net.pool - cost);
+  // Upkeep: living cords cost something to maintain, paid by their own
+  // piece. A piece that can't pay starts to wither.
+  const P = net.pools.length;
+  const cost = new Float64Array(P);
+  for (let e = 0; e < net.edgeCount; e++) if (ea[e] >= 0) cost[net.nComp[ea[e]]] += eD[e] * eLen[e];
+  const starvingPiece = new Uint8Array(P);
+  for (let k = 0; k < P; k++) {
+    const c = cost[k] * (UPKEEP * SLOW_H) / SEG;
+    starvingPiece[k] = c > net.pools[k] ? 1 : 0;
+    net.pools[k] = Math.max(0, net.pools[k] - c);
+  }
 
   const { eb, nDeg } = net;
   const w = net.world;
@@ -410,7 +467,7 @@ function upkeepAndAdapt(net, minute) {
     const spent = cm >= 0 && w.food[cm] !== -1 && w.cellStock[cm] <= 0.02;
     const thin = THIN * (spent ? SPENT_THIN : 1);
     eD[e] += (target - eD[e]) * Math.min(1, (target > eD[e] ? THICKEN : thin) * SLOW_H);
-    if (starving) eD[e] *= 1 - 0.02 * SLOW_H;
+    if (starvingPiece[net.nComp[ea[e]]]) eD[e] *= 1 - 0.02 * SLOW_H;
     // Unused, thin, old cords die back from their free ends: one cord per
     // branch end per step, so a dead branch retracts tip-first. A thin cord
     // between two living parts only goes once it has wasted further.
@@ -429,7 +486,7 @@ function upkeepAndAdapt(net, minute) {
     for (const e of kill) {
       if (ea[e] < 0) continue;
       // Retracting hyphae are broken down and part of them recycled.
-      net.pool += RECYCLE * SEG_COST * eLen[e] / SEG;
+      net.pools[net.nComp[ea[e]]] += RECYCLE * SEG_COST * eLen[e] / SEG;
       killEdge(net, e);
     }
     doomed.length = 0;
@@ -533,7 +590,7 @@ export function networkStats(net) {
   }
   return {
     nodes: net.nodeCount - net.deadNodes, edges: net.edgeCount - net.deadEdges,
-    tips: active, dormant: idle, pool: net.pool, fusions: net.fusions,
+    tips: active, dormant: idle, pool: net.pools.reduce((a, b) => a + b, 0), fusions: net.fusions, pieces: net.pieces,
     spore: net.spore ? (net.spore.germinated ? 'germinated' : 'waiting') : 'none',
   };
 }
@@ -643,9 +700,6 @@ function aboveCols(net, fid) {
   return m;
 }
 
-function storeCap(net) {
-  return STORE_BASE + (net.edgeCount - net.deadEdges) * STORE_PER_EDGE;
-}
 
 function cellAt(x, y) {
   if (x < 0 || y < 0 || x >= WORLD_W || y >= WORLD_H) return -1;
@@ -849,7 +903,7 @@ function addNode(net, x, y, owner, seq, minute) {
   const i = net.nodeCount++;
   net.nx[i] = x; net.ny[i] = y;
   net.nOwner[i] = owner; net.nSeq[i] = seq; net.nBorn[i] = minute;
-  net.nDeg[i] = 0; net.nAlive[i] = 1; net.nIn[i] = -1; net.nFuse[i] = -1;
+  net.nDeg[i] = 0; net.nAlive[i] = 1; net.nIn[i] = -1; net.nFuse[i] = -1; net.nComp[i] = 0;
   const c = cellAt(x, y);
   net.next[i] = net.head[c];
   net.head[c] = i;
@@ -926,7 +980,7 @@ function compactNodes(net) {
     if (k !== i) {
       net.nx[k] = net.nx[i]; net.ny[k] = net.ny[i];
       net.nOwner[k] = net.nOwner[i]; net.nSeq[k] = net.nSeq[i];
-      net.nBorn[k] = net.nBorn[i]; net.nDeg[k] = net.nDeg[i]; net.nAlive[k] = 1; net.nIn[k] = net.nIn[i]; net.nFuse[k] = net.nFuse[i];
+      net.nBorn[k] = net.nBorn[i]; net.nDeg[k] = net.nDeg[i]; net.nAlive[k] = 1; net.nIn[k] = net.nIn[i]; net.nFuse[k] = net.nFuse[i]; net.nComp[k] = net.nComp[i];
     }
     k++;
   }
@@ -954,7 +1008,7 @@ function compactNodes(net) {
 }
 
 function growNodes(net) {
-  for (const key of ['nx', 'ny', 'nOwner', 'nSeq', 'nBorn', 'nDeg', 'nAlive', 'next', 'nIn', 'nFuse']) net[key] = grow(net[key]);
+  for (const key of ['nx', 'ny', 'nOwner', 'nSeq', 'nBorn', 'nDeg', 'nAlive', 'next', 'nIn', 'nFuse', 'nComp']) net[key] = grow(net[key]);
 }
 
 function growEdges(net) {
