@@ -153,7 +153,7 @@ export class NetworkView {
     this.tout = tout;
     // Which nodes are inside the log (wood above the ground).
     if (this.world) {
-      const t = this.world.type, wn = new Uint8Array(x.length);
+      const t = this.world.cellType, wn = new Uint8Array(x.length);
       for (let i = 0; i < x.length; i++) {
         const c = Math.floor(y[i] / CELL) * GW + Math.floor(x[i] / CELL);
         wn[i] = t[c] === WOOD ? 1 : 0;

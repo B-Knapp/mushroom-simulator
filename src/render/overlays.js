@@ -21,12 +21,8 @@ export class Overlays {
     this.foodLayer = foodLayer;
     this.lastDecayT = 0;
     // Each food cell crumbles at its own point, so edges look ragged.
-    this.crumble = new Float32Array(w.food.length);
-    let h = 2166136261;
-    for (let i = 0; i < w.food.length; i++) {
-      h = Math.imul(h ^ i, 16777619) >>> 0;
-      this.crumble[i] = 0.4 + ((h >>> 8) & 1023) / 1023 * 0.45;
-    }
+    // (The same points the simulation uses: see world.js.)
+    this.crumble = w.crumble;
   }
 
   // Colonized food bleaches pale (as wood-rotting fungi do), then crumbles

@@ -41,7 +41,8 @@ export class Renderer {
     sky.moveTo(0, 0);
     for (let gx = 0; gx < GW; gx++) {
       let gy = 0;
-      while (gy < world.type.length / GW && world.type[gy * GW + gx] === AIR) gy++;
+      const t = world.cellType;
+      while (gy < t.length / GW && t[gy * GW + gx] === AIR) gy++;
       sky.lineTo(gx * CELL, gy * CELL);
       sky.lineTo((gx + 1) * CELL, gy * CELL);
     }

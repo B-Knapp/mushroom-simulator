@@ -59,6 +59,7 @@ const D_MIN = 0.3;           // floor thickness with no use
 const D_DIE = 0.4;          // a dead-end cord thinner than this (and old enough) dies
 const D_DIE_INNER = 0.38;   // a cord between two living parts dies only this thin
 const RETRACT_PER_STEP = 4; // cords a dead branch loses per slow step
+const SPENT_THIN = 6;        // how much faster cords thin in used-up food
 const RECYCLE = 0.2;        // share of a dying cord's biomass recovered
 const D_MAX = 4.0;
 const D_GAIN = 2.2;          // target thickness = D_MIN + D_GAIN * sqrt(flow per hour)
@@ -75,6 +76,8 @@ const SCENT_EVERY_H = 12;
 
 export function createNetwork(world) {
   const cap = 4096;
+  // Cells of food that has rotted away into open air.
+  if (!world.gone) world.gone = new Uint8Array(GW * GH);
   return {
     world,
     // Nodes.
@@ -109,6 +112,7 @@ export function createNetwork(world) {
     slowSteps: 0,
     version: 0,
     minute: 0,
+    goneDirty: false,
     // Cords that died since the last snapshot: attached end x, y, free end
     // x, y, and 1 if it was attached at neither end.
     dying: [],
@@ -277,6 +281,13 @@ function feed(net) {
       stock[c] -= take;
       w.foods[fid].stock -= take;
       net.pool += take * FOOD_YIELD;
+      // Food above the mineral soil (a leaf pile, the log) that has rotted
+      // past its crumbling point is gone: open air from now on.
+      const gx = c % GW, gy = (c / GW) | 0;
+      if (gy < w.ground[gx] && 1 - stock[c] / w.foods[fid].perCell > w.crumble[c] && !w.gone[c]) {
+        w.gone[c] = 1;
+        net.goneDirty = true;
+      }
     } else if (n[c] > 0.002) {
       const take = Math.min(n[c], ABSORB * SLOW_H * n[c] * Math.sqrt(n[c]) * wet);
       n[c] -= take;
@@ -368,12 +379,27 @@ function upkeepAndAdapt(net, minute) {
   net.pool = Math.max(0, net.pool - cost);
 
   const { eb, nDeg } = net;
+  const w = net.world;
+  // Cords whose footing has crumbled away (eaten food above the soil)
+  // collapse.
+  if (net.goneDirty) {
+    net.goneDirty = false;
+    for (let e = 0; e < net.edgeCount; e++) {
+      if (ea[e] < 0) continue;
+      const ca = cellAt(net.nx[ea[e]], net.ny[ea[e]]), cb = cellAt(net.nx[eb[e]], net.ny[eb[e]]);
+      if ((ca >= 0 && w.gone[ca]) || (cb >= 0 && w.gone[cb])) killEdge(net, e);
+    }
+  }
   const doomed = [];
   for (let e = 0; e < net.edgeCount; e++) {
     if (ea[e] < 0) continue;
     // Thickness follows use.
     const target = Math.min(D_MAX, D_MIN + D_GAIN * Math.sqrt(Math.abs(eQ[e])));
-    eD[e] += (target - eD[e]) * Math.min(1, (target > eD[e] ? THICKEN : THIN) * SLOW_H);
+    // Hyphae in food that's used up are broken down quickly.
+    const cm = cellAt((net.nx[ea[e]] + net.nx[eb[e]]) / 2, (net.ny[ea[e]] + net.ny[eb[e]]) / 2);
+    const spent = cm >= 0 && w.food[cm] !== -1 && w.cellStock[cm] <= 0.02;
+    const thin = THIN * (spent ? SPENT_THIN : 1);
+    eD[e] += (target - eD[e]) * Math.min(1, (target > eD[e] ? THICKEN : thin) * SLOW_H);
     if (starving) eD[e] *= 1 - 0.02 * SLOW_H;
     // Unused, thin, old cords die back from their free ends: one cord per
     // branch end per step, so a dead branch retracts tip-first. A thin cord
@@ -532,7 +558,7 @@ function passable(w, x, y) {
   const c = cellAt(x, y);
   if (c < 0) return false;
   const t = w.type[c];
-  return t !== AIR && t !== ROCK;
+  return t !== AIR && t !== ROCK && !w.gone[c];
 }
 
 // How fast a tip can grow here, 0..1: moisture, temperature, soil
@@ -558,7 +584,7 @@ function senseScore(net, x, y) {
   const c = cellAt(x, y);
   if (c < 0) return -3;
   const t = w.type[c];
-  if (t === AIR || t === ROCK) return -2.5;
+  if (t === AIR || t === ROCK || w.gone[c]) return -2.5;
   const rel = w.moisture[c] / Math.max(0.2, FC[t]);
   let s = 3.0 * w.nutrient[c];
   if (w.food[c] !== -1 && w.cellStock[c] > 0) s += 2.0;

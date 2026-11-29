@@ -72,6 +72,7 @@ function sendWorld(s) {
     food: w.food,
     ground: w.ground,
     litterTop: w.litterTop,
+    crumble: w.crumble,
     rocks: w.rocks,
     sandPolys: w.sandPolys,
     foods: w.foods.map(({ cells, halo, ...rest }) => rest),

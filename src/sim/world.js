@@ -193,9 +193,18 @@ export function generateWorld(seed) {
     }
   }
 
+  // Each food cell crumbles away at its own point (share eaten), so eaten
+  // edges look ragged. Shared by the simulation and the drawing.
+  const crumble = new Float32Array(food.length);
+  let h = 2166136261;
+  for (let i = 0; i < food.length; i++) {
+    h = Math.imul(h ^ i, 16777619) >>> 0;
+    crumble[i] = 0.4 + ((h >>> 8) & 1023) / 1023 * 0.45;
+  }
+
   return {
     seed, type, food, cellStock, moisture, nutrient, ground, litterTop, surface,
-    foods, rocks, sandPolys,
+    foods, rocks, sandPolys, crumble,
   };
 
   function fillPoly(poly, fn) {
