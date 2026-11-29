@@ -78,6 +78,9 @@ export function createNetwork(world) {
   const cap = 4096;
   // Cells of food that has rotted away into open air.
   if (!world.gone) world.gone = new Uint8Array(GW * GH);
+  // Food cells that have crumbled away (gone above the soil; below it the
+  // soil shows through).
+  if (!world.crumbled) world.crumbled = new Uint8Array(GW * GH);
   return {
     world,
     // Nodes.
@@ -281,13 +284,7 @@ function feed(net) {
       stock[c] -= take;
       w.foods[fid].stock -= take;
       net.pool += take * FOOD_YIELD;
-      // Food above the mineral soil (a leaf pile, the log) that has rotted
-      // past its crumbling point is gone: open air from now on.
-      const gx = c % GW, gy = (c / GW) | 0;
-      if (gy < w.ground[gx] && 1 - stock[c] / w.foods[fid].perCell > w.crumble[c] && !w.gone[c]) {
-        w.gone[c] = 1;
-        net.goneDirty = true;
-      }
+      if (!w.crumbled[c]) crumbleCell(net, c);
     } else if (n[c] > 0.002) {
       const take = Math.min(n[c], ABSORB * SLOW_H * n[c] * Math.sqrt(n[c]) * wet);
       n[c] -= take;
@@ -534,16 +531,49 @@ export function decaySnapshot(net) {
   const w = net.world;
   const eaten = new Uint8Array(GW * GH);
   const colon = new Uint8Array(GW * GH);
+  const crumbled = Uint8Array.from(w.crumbled);
   for (const f of w.foods) {
     for (const i of f.cells) {
       eaten[i] = Math.round(255 * (1 - Math.max(0, w.cellStock[i]) / f.perCell));
       colon[i] = net.density[i] > 0 ? 255 : 0;
     }
   }
-  return { eaten, colon };
+  return { eaten, colon, crumbled };
 }
 
 // --- Helpers ---------------------------------------------------------------------------
+
+// Food that has rotted past its crumbling point falls away. Below the soil
+// it goes cell by cell (the soil shows through). Above it (a leaf pile, the
+// log) the heap settles as it rots: each column loses height from the top
+// in proportion to how much of the whole column has been eaten, wherever
+// that was, so nothing is ever left floating. What falls away is open air.
+function crumbleCell(net, c) {
+  const w = net.world;
+  const fid = w.food[c];
+  if (fid === -1 || w.crumbled[c]) return;
+  const gx = c % GW, gy = (c / GW) | 0;
+  if (gy >= w.ground[gx]) {
+    if (1 - w.cellStock[c] / w.foods[fid].perCell > w.crumble[c]) w.crumbled[c] = 1;
+    return;
+  }
+  // The column of this food above the ground, top to bottom.
+  const col = [];
+  for (let y = 0; y < w.ground[gx]; y++) if (w.food[y * GW + gx] === fid) col.push(y * GW + gx);
+  const n = col.length, per = w.foods[fid].perCell;
+  let left = 0;
+  for (const k of col) left += Math.max(0, w.cellStock[k]);
+  const eaten = 1 - left / (n * per);
+  for (let r = 0; r < n; r++) {
+    const k = col[r];
+    if (w.crumbled[k]) continue;
+    // Ragged edge: each cell goes at its own point within its share.
+    if (eaten <= (r + (w.crumble[k] - 0.4) / 0.45) / n) break;
+    w.crumbled[k] = 1;
+    w.gone[k] = 1;
+    net.goneDirty = true;
+  }
+}
 
 function storeCap(net) {
   return STORE_BASE + (net.edgeCount - net.deadEdges) * STORE_PER_EDGE;

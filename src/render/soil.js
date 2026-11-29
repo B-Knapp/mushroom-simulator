@@ -76,7 +76,7 @@ export class FoodLayer {
   }
 
   // eaten: per-cell 0..255; holes/bleach: grid-size canvases (or null).
-  render(eaten, holes, bleach, crumble) {
+  render(eaten, holes, bleach, crumble, crumbled) {
     const c = this.ctx;
     c.globalCompositeOperation = 'copy';
     c.drawImage(this.wood, 0, 0, WORLD_W, WORLD_H);
@@ -88,7 +88,7 @@ export class FoodLayer {
       c.globalCompositeOperation = 'source-over';
     }
     for (const L of this.leaves) {
-      if (eaten && eaten[L.cell] / 255 > crumble[L.cell]) continue;
+      if (crumbled ? crumbled[L.cell] : eaten && eaten[L.cell] / 255 > crumble[L.cell]) continue;
       drawLeafP(c, L);
     }
     if (bleach) {

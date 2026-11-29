@@ -61,8 +61,8 @@ export class Renderer {
     this.network.set(snap, performance.now());
   }
 
-  updateDecay(eaten, colon) {
-    this.overlays.updateDecay(eaten, colon);
+  updateDecay(eaten, colon, crumbled) {
+    this.overlays.updateDecay(eaten, colon, crumbled);
   }
 
   updateGrids(moisture, nutrient) {
