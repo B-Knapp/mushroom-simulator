@@ -91,6 +91,8 @@ export function createNetwork(world) {
     // When each cord started and finished growing (sim minutes), and which tip grew it,
     // so the renderer can replay growth smoothly.
     eT0: new Float32Array(cap), eT1: new Float32Array(cap), eOwner: new Int32Array(cap),
+    eId: new Int32Array(cap), // permanent id, increasing with creation
+    nextEdgeId: 1,
     edgeCount: 0, deadEdges: 0,
     // Spatial hash by grid cell.
     head: new Int32Array(GW * GH).fill(-1),
@@ -460,12 +462,12 @@ export function networkSnapshot(net) {
   const m = live.length;
   const edgeA = new Int32Array(m), edgeB = new Int32Array(m);
   const edgeD = new Float32Array(m), edgeQ = new Float32Array(m);
-  const edgeT0 = new Float32Array(m), edgeT1 = new Float32Array(m), edgeOwner = new Int32Array(m);
+  const edgeT0 = new Float32Array(m), edgeT1 = new Float32Array(m), edgeOwner = new Int32Array(m), edgeId = new Int32Array(m);
   for (let k = 0; k < m; k++) {
     const e = live[k];
     edgeA[k] = net.ea[e]; edgeB[k] = net.eb[e];
     edgeD[k] = net.eD[e]; edgeQ[k] = net.eQ[e];
-    edgeT0[k] = net.eT0[e]; edgeT1[k] = net.eT1[e]; edgeOwner[k] = net.eOwner[e];
+    edgeT0[k] = net.eT0[e]; edgeT1[k] = net.eT1[e]; edgeOwner[k] = net.eOwner[e]; edgeId[k] = net.eId[e];
   }
   // Tips: x, y, angle, progress (units), rate (units/hour), idle flag, id,
   // segment start (minute), node, segment length.
@@ -478,7 +480,7 @@ export function networkSnapshot(net) {
   return {
     nodeX: net.nx.slice(0, net.nodeCount),
     nodeY: net.ny.slice(0, net.nodeCount),
-    edgeA, edgeB, edgeD, edgeQ, edgeT0, edgeT1, edgeOwner,
+    edgeA, edgeB, edgeD, edgeQ, edgeT0, edgeT1, edgeOwner, edgeId,
     minute: net.minute,
     dying: takeDying(net),
     tips: Float32Array.from(tipsArr),
@@ -668,6 +670,7 @@ function addEdge(net, a, b, len, minute) {
   net.ea[e] = a; net.eb[e] = b; net.eLen[e] = Math.max(1, len);
   net.eD[e] = D_NEW; net.eQ[e] = 0; net.eBorn[e] = minute;
   net.eT0[e] = minute; net.eT1[e] = minute; net.eOwner[e] = -1;
+  net.eId[e] = net.nextEdgeId++;
   net.nDeg[a]++; net.nDeg[b]++;
   return e;
 }
@@ -706,7 +709,7 @@ function compactEdges(net) {
     if (k !== e) {
       net.ea[k] = net.ea[e]; net.eb[k] = net.eb[e]; net.eLen[k] = net.eLen[e];
       net.eD[k] = net.eD[e]; net.eQ[k] = net.eQ[e]; net.eBorn[k] = net.eBorn[e];
-      net.eT0[k] = net.eT0[e]; net.eT1[k] = net.eT1[e]; net.eOwner[k] = net.eOwner[e];
+      net.eT0[k] = net.eT0[e]; net.eT1[k] = net.eT1[e]; net.eOwner[k] = net.eOwner[e]; net.eId[k] = net.eId[e];
     }
     k++;
   }
@@ -756,7 +759,7 @@ function growNodes(net) {
 }
 
 function growEdges(net) {
-  for (const key of ['ea', 'eb', 'eLen', 'eD', 'eQ', 'eBorn', 'eT0', 'eT1', 'eOwner']) net[key] = grow(net[key]);
+  for (const key of ['ea', 'eb', 'eLen', 'eD', 'eQ', 'eBorn', 'eT0', 'eT1', 'eOwner', 'eId']) net[key] = grow(net[key]);
 }
 
 function grow(arr) {

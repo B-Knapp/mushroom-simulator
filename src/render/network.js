@@ -24,22 +24,35 @@ import { WOOD } from '../soilTypes.js';
 
 const SEG = 6;
 const TIP_STRIDE = 10; // x, y, angle, progress, rate, idle, id, segment start, node, segment length
-const PL = 12;        // placed tip: p0, c1, c2, end (x,y each), angle, show, idle, width bucket
+const PL = 12;        // placed tip: p0, c1, c2, end (x,y each), angle, show, idle, thickness level
 const WOBBLE = 0.7;   // largest bend at a cord's end (radians, full range)
-const BUCKETS = [
-  // Young cords are barely more than a single hypha; only well-used ones
-  // become bright, thick ropes.
-  { maxD: 0.75, w: 0.2, a: 0.26 },
-  { maxD: 0.95, w: 0.28, a: 0.34 },
-  { maxD: 1.2, w: 0.45, a: 0.46 },
-  { maxD: 1.5, w: 0.7, a: 0.6 },
-  // Thick cords stay a little translucent (a bright core is added on top).
-  { maxD: 1.9, w: 1.0, a: 0.66 },
-  { maxD: 2.4, w: 1.3, a: 0.7 },
-  { maxD: 3.0, w: 1.6, a: 0.73 },
-  { maxD: 3.5, w: 1.95, a: 0.75 },
-  { maxD: Infinity, w: 2.3, a: 0.77 },
-];
+// Width and brightness by thickness, drawn in fine steps of 0.1 (levels
+// 0..40). Young cords are barely more than a single hypha; only well-used
+// ones become bright, thick, slightly translucent ropes.
+const NL = 41;
+const LW = new Float32Array(NL), LA = new Float32Array(NL);
+{
+  const pts = [[0.55, 0.2, 0.26], [0.85, 0.28, 0.34], [1.07, 0.45, 0.46], [1.35, 0.7, 0.6], [1.7, 1.0, 0.66],
+    [2.15, 1.3, 0.7], [2.7, 1.6, 0.73], [3.25, 1.95, 0.75], [3.8, 2.3, 0.77]];
+  for (let l = 0; l < NL; l++) {
+    const d = l / 10;
+    let i = 0;
+    while (i < pts.length - 2 && d > pts[i + 1][0]) i++;
+    const [d0, w0, a0] = pts[i], [d1, w1, a1] = pts[i + 1];
+    const f = Math.max(0, Math.min(1, (d - d0) / (d1 - d0)));
+    LW[l] = w0 + (w1 - w0) * f;
+    LA[l] = a0 + (a1 - a0) * f;
+  }
+}
+const lvOf = (d) => Math.max(0, Math.min(NL - 1, Math.round(d * 10)));
+// Drawing styles: 0..40 cord at that level, 100+level the same inside the
+// log (fainter), 200+n a failing cord (n = 1..3), 255 not drawn in the cache.
+const WOODK = 100, WITHERK = 200, NONE = 255;
+// Drawn thickness eases toward the real one (thickness units per sim hour).
+const RATE_UP = 0.4, RATE_DOWN = 0.25;
+// A cord waits to thicken until the one behind it is within this much of
+// its own target, so thickening travels outward from the base.
+const WAVE_LAG = 0.15;
 const CACHE_MS = 66;
 
 export class NetworkView {
@@ -64,6 +77,10 @@ export class NetworkView {
     this.dirty = true;
     this.withering = [];
     this.rateMin = 60;
+    this.ids = null;
+    this.disp = null;      // drawn thickness per cord
+    this.cachedKey = null; // style each cord was drawn with in the cache
+    this.lastSimT = undefined;
   }
 
   setWorld(world) {
@@ -74,13 +91,9 @@ export class NetworkView {
     const { nodeX: x, nodeY: y, edgeA: a, edgeB: b, edgeD: D, edgeQ: Q } = snap;
     const n = a.length;
     const segs = new Float32Array(n * 4);
-    const bucket = new Uint8Array(n);
     for (let e = 0; e < n; e++) {
       segs[e * 4] = x[a[e]]; segs[e * 4 + 1] = y[a[e]];
       segs[e * 4 + 2] = x[b[e]]; segs[e * 4 + 3] = y[b[e]];
-      let k = 0;
-      while (D[e] > BUCKETS[k].maxD) k++;
-      bucket[e] = k;
     }
 
     // Curves. Each cord's end direction is its own direction bent by a
@@ -104,6 +117,20 @@ export class NetworkView {
       ctrl[e * 4 + 2] = bx - tout[e * 2] * L / 3; ctrl[e * 4 + 3] = by - tout[e * 2 + 1] * L / 3;
     }
     this.inEdge = inEdge;
+    const parentE = new Int32Array(n);
+    for (let e = 0; e < n; e++) { const p = inEdge[a[e]]; parentE[e] = p !== e ? p : -1; }
+    this.parentE = parentE;
+    // Carry each cord's drawn thickness and cache state over by its id.
+    const ids = snap.edgeId, disp = new Float32Array(n), cachedKey = new Uint8Array(n).fill(NONE);
+    const oIds = this.ids, oDisp = this.disp, oKey = this.cachedKey;
+    for (let e = 0, o = 0; e < n; e++) {
+      while (oIds && o < oIds.length && oIds[o] < ids[e]) o++;
+      if (oIds && o < oIds.length && oIds[o] === ids[e]) { disp[e] = oDisp[o]; cachedKey[e] = oKey[o]; }
+      else disp[e] = D[e];
+    }
+    this.ids = ids;
+    this.disp = disp;
+    this.cachedKey = cachedKey;
     this.ea = a;
     this.tout = tout;
     // Which nodes are inside the log (wood above the ground).
@@ -126,7 +153,6 @@ export class NetworkView {
     if (snap.dying && snap.dying.length) this.addDying(snap.dying, segs, n, snap.minute);
     this.ctrl = ctrl;
     this.segs = segs;
-    this.bucket = bucket;
     this.edgeCount = n;
     this.D = D;
     this.nodeX = x;
@@ -145,6 +171,7 @@ export class NetworkView {
     const dt = this.lastNow ? Math.min(0.1, (now - this.lastNow) / 1000) : 0;
     this.lastNow = now;
     this.tickClock(state, now, dt, speed);
+    this.easeThickness();
 
     if (this.edgeCount > 0) {
       const W = ctx.canvas.width, H = ctx.canvas.height;
@@ -293,6 +320,68 @@ export class NetworkView {
     }
   }
 
+  // --- Thickness ----------------------------------------------------------------------
+
+  // Drawn thickness follows the simulation's smoothly. Thickening waits for
+  // the cord behind (toward the base) to catch up, so it runs out along a
+  // route from base to tip.
+  easeThickness() {
+    const T = this.simT;
+    if (T === undefined || !this.disp) { this.lastSimT = T; return; }
+    const dtH = this.lastSimT === undefined ? 0 : Math.max(0, Math.min(240, T - this.lastSimT)) / 60;
+    this.lastSimT = T;
+    if (dtH <= 0) return;
+    const disp = this.disp, D = this.D, par = this.parentE, up = RATE_UP * dtH, down = RATE_DOWN * dtH;
+    for (let e = 0; e < this.edgeCount; e++) {
+      const cur = disp[e], target = D[e];
+      if (cur < target) {
+        let lim = target;
+        const p = par[e];
+        if (p >= 0 && D[p] - disp[p] > WAVE_LAG * 0.5) lim = Math.min(lim, Math.max(cur, disp[p] - WAVE_LAG));
+        disp[e] = Math.min(lim, cur + up);
+      } else if (cur > target) {
+        disp[e] = Math.max(target, cur - down);
+      }
+    }
+  }
+
+  // Style a cord is drawn with right now (see the keys above).
+  keyOf(e) {
+    const w = this.wither[e];
+    if (w) return WITHERK + w;
+    const lv = lvOf(this.disp[e]);
+    return this.woodNode && this.woodNode[this.ea[e]] ? WOODK + lv : lv;
+  }
+
+  strokeKey(c, key, path, z, glowView) {
+    if (key >= WITHERK) {
+      if (glowView) return;
+      const f = (key - WITHERK) / 3;
+      c.strokeStyle = `rgba(${226 - 70 * f | 0},${214 - 66 * f | 0},${194 - 56 * f | 0},${0.3 - 0.08 * f})`;
+      c.lineWidth = Math.max(0.2, 0.32 / z);
+      c.stroke(path);
+      return;
+    }
+    const wood = key >= WOODK, lv = wood ? key - WOODK : key;
+    const w = Math.max(LW[lv] * 0.85, (0.3 + 0.018 * lv) / z);
+    if (glowView) {
+      c.strokeStyle = `rgba(150,255,225,${LA[lv]})`;
+      c.lineWidth = Math.max(LW[lv], (0.4 + 0.02 * lv) / z);
+      c.stroke(path);
+      return;
+    }
+    c.strokeStyle = `rgba(236,226,206,${LA[lv] * (wood ? 0.35 : 0.9)})`;
+    c.lineWidth = w;
+    c.stroke(path);
+    // Thick cords: a brighter strand down the middle gives them body,
+    // fading in as they thicken.
+    if (!wood && lv >= 15) {
+      c.strokeStyle = `rgba(255,251,242,${0.22 * Math.min(1, (lv - 15) / 5)})`;
+      c.lineWidth = w * 0.35;
+      c.stroke(path);
+    }
+  }
+
   // --- Display clock ----------------------------------------------------------------
 
   // Follows the simulation clock smoothly, a little behind it (so the
@@ -319,19 +408,23 @@ export class NetworkView {
     this.fronts = new Map();
     this.liveCount = 0;
     if (!this.edgeCount || this.simT === undefined) return;
-    const T = this.simT, C = this.cacheSimT;
-    const t0 = this.t0, t1 = this.t1, sg = this.segs, cp = this.ctrl, bk = this.bucket, own = this.owner;
+    const T = this.simT;
+    const t0 = this.t0, t1 = this.t1, sg = this.segs, cp = this.ctrl, own = this.owner, ck = this.cachedKey;
     const z = cam.zoom;
     const x0 = cam.x - 16, y0 = cam.y - 16, x1 = cam.x + cam.vw / z + 16, y1 = cam.y + cam.vh / z + 16;
-    let paths = null;
+    const paths = new Map();
     const P = new Float32Array(8);
     for (let e = 0; e < this.edgeCount; e++) {
-      if (t1[e] <= C || t0[e] >= T) continue;
+      if (t0[e] >= T) continue;
+      const growing = t1[e] > T;
+      const key = this.keyOf(e);
+      // Already in the cache as it looks now: nothing to do.
+      if (!growing && ck[e] === key) continue;
       this.liveCount++;
       P[0] = sg[e * 4]; P[1] = sg[e * 4 + 1]; P[2] = cp[e * 4]; P[3] = cp[e * 4 + 1];
       P[4] = cp[e * 4 + 2]; P[5] = cp[e * 4 + 3]; P[6] = sg[e * 4 + 2]; P[7] = sg[e * 4 + 3];
       let q = P;
-      if (t1[e] > T) {
+      if (growing) {
         // Still growing on screen: the first part of its final curve.
         let u = t1[e] > t0[e] ? (T - t0[e]) / (t1[e] - t0[e]) : 1;
         // Never shorter than this tip's growing end was last drawn.
@@ -341,29 +434,17 @@ export class NetworkView {
         if (own[e] > 0) this.fronts.set(own[e], [q[6], q[7], Math.atan2(q[7] - q[5], q[6] - q[4])]);
       }
       if ((q[0] < x0 && q[6] < x0) || (q[0] > x1 && q[6] > x1) || (q[1] < y0 && q[7] < y0) || (q[1] > y1 && q[7] > y1)) continue;
-      if (!paths) paths = BUCKETS.map(() => null);
-      const p = paths[bk[e]] || (paths[bk[e]] = new Path2D());
+      let p = paths.get(key);
+      if (!p) paths.set(key, (p = new Path2D()));
       p.moveTo(q[0], q[1]);
       p.bezierCurveTo(q[2], q[3], q[4], q[5], q[6], q[7]);
     }
-    if (!paths) return;
+    if (!paths.size) return;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    for (let k = 0; k < BUCKETS.length; k++) {
-      if (!paths[k]) continue;
-      const b = BUCKETS[k];
-      if (glowView) {
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.strokeStyle = `rgba(150,255,225,${b.a})`;
-        ctx.lineWidth = Math.max(b.w, (0.4 + 0.08 * k) / z);
-        ctx.stroke(paths[k]);
-        ctx.globalCompositeOperation = 'source-over';
-        continue;
-      }
-      ctx.strokeStyle = `rgba(236,226,206,${b.a * 0.9})`;
-      ctx.lineWidth = Math.max(b.w * 0.85, (0.3 + 0.07 * k) / z);
-      ctx.stroke(paths[k]);
-    }
+    if (glowView) ctx.globalCompositeOperation = 'lighter';
+    for (const key of [...paths.keys()].sort((a, b) => a - b)) this.strokeKey(ctx, key, paths.get(key), z, glowView);
+    ctx.globalCompositeOperation = 'source-over';
   }
 
   // Where each tip is at the display time. Its current segment is drawn as
@@ -409,10 +490,7 @@ export class NetworkView {
       out[k + 8] = ang; out[k + 9] = 1;
       // Drawn at the thickness the finished cord will have: a new cord
       // starts a little thinner than the one it grows from.
-      const d = p >= 0 ? Math.max(0.55, this.D[p] * 0.85) : 0.55;
-      let bk = 0;
-      while (d > BUCKETS[bk].maxD) bk++;
-      out[k + 11] = bk;
+      out[k + 11] = lvOf(p >= 0 ? Math.max(0.55, this.D[p] * 0.85) : 0.55);
     }
     this.placed = out;
     this.stemLen = cur;
@@ -430,76 +508,34 @@ export class NetworkView {
     c.clearRect(0, 0, W, H);
     const z = cam.zoom * dpr;
 
-    // Visible cords, by width bucket.
+    // Visible cords finished by the display time, by drawing style. Each
+    // cord remembers the style it was cached with; when its look changes
+    // (it thickens), it's drawn live on top until the next cache.
     const m = 16 / cam.zoom;
     const x0 = cam.x - m, y0 = cam.y - m;
     const x1 = cam.x + cam.vw / cam.zoom + m, y1 = cam.y + cam.vh / cam.zoom + m;
-    const paths = BUCKETS.map(() => new Path2D());
-    const sg = this.segs, bk = this.bucket;
-    // Only cords finished by the display time; newer ones are drawn live.
+    const sg = this.segs, cp = this.ctrl, ck = this.cachedKey;
     const T = this.simT === undefined ? Infinity : this.simT;
     this.cacheSimT = T;
     const t1 = this.t1;
-    // Cords inside the log go in a separate, fainter set (they're inside the
-    // wood); failing cords in their own duller sets.
-    const cp = this.ctrl, wood = this.woodNode;
-    const pathsIn = BUCKETS.map(() => new Path2D());
-    const WL = this.wither;
-    const pathsW = [null, new Path2D(), new Path2D(), new Path2D()];
-    const done = (e) => !t1 || t1[e] <= T;
+    const paths = new Map();
     for (let e = 0; e < this.edgeCount; e++) {
-      if (!done(e)) continue;
+      if (t1 && t1[e] > T) { ck[e] = NONE; continue; }
+      const key = this.keyOf(e);
+      ck[e] = key;
       const ax = sg[e * 4], ay = sg[e * 4 + 1], bx = sg[e * 4 + 2], by = sg[e * 4 + 3];
       if ((ax < x0 && bx < x0) || (ax > x1 && bx > x1) || (ay < y0 && by < y0) || (ay > y1 && by > y1)) continue;
-      const p = WL[e] ? pathsW[WL[e]] : (wood && wood[this.ea[e]] ? pathsIn : paths)[bk[e]];
+      let p = paths.get(key);
+      if (!p) paths.set(key, (p = new Path2D()));
       p.moveTo(ax, ay);
       p.bezierCurveTo(cp[e * 4], cp[e * 4 + 1], cp[e * 4 + 2], cp[e * 4 + 3], bx, by);
     }
-
-    if (glowView) {
-      c.setTransform(z, 0, 0, z, -cam.x * z, -cam.y * z);
-      c.lineCap = 'round';
-      c.globalCompositeOperation = 'lighter';
-      for (let k = 0; k < BUCKETS.length; k++) {
-        const b = BUCKETS[k];
-        c.strokeStyle = 'rgba(90,255,200,0.07)';
-        c.lineWidth = Math.max(b.w * 4, 3 / cam.zoom);
-        c.stroke(paths[k]);
-        c.strokeStyle = `rgba(150,255,225,${b.a})`;
-        c.lineWidth = Math.max(b.w, (0.4 + 0.08 * k) / cam.zoom);
-        c.stroke(paths[k]);
-      }
-      c.globalCompositeOperation = 'source-over';
-      this.dirty = false;
-      return;
-    }
-
-    // Plain cream cords: no haze, no glow.
     c.setTransform(z, 0, 0, z, -cam.x * z, -cam.y * z);
     c.lineCap = 'round';
     c.lineJoin = 'round';
-    for (let k = 0; k < BUCKETS.length; k++) {
-      const b = BUCKETS[k];
-      const w = Math.max(b.w * 0.85, (0.3 + 0.07 * k) / cam.zoom);
-      c.strokeStyle = `rgba(236,226,206,${b.a * 0.9})`;
-      c.lineWidth = w;
-      c.stroke(paths[k]);
-      c.strokeStyle = `rgba(236,226,206,${b.a * 0.35})`;
-      c.stroke(pathsIn[k]);
-      if (k < 3) {
-        // Withering cords: duller, browner and fainter as they fail.
-        const lv = k + 1, f = lv / 3;
-        c.strokeStyle = `rgba(${226 - 70 * f | 0},${214 - 66 * f | 0},${194 - 56 * f | 0},${0.3 - 0.08 * f})`;
-        c.lineWidth = Math.max(0.2, 0.32 / cam.zoom);
-        c.stroke(pathsW[lv]);
-      }
-      // Thick cords: a brighter strand down the middle gives them body.
-      if (k >= 4) {
-        c.strokeStyle = 'rgba(255,251,242,0.22)';
-        c.lineWidth = w * 0.35;
-        c.stroke(paths[k]);
-      }
-    }
+    if (glowView) c.globalCompositeOperation = 'lighter';
+    for (const key of [...paths.keys()].sort((a, b) => a - b)) this.strokeKey(c, key, paths.get(key), cam.zoom, glowView);
+    c.globalCompositeOperation = 'source-over';
     this.dirty = false;
   }
 
@@ -511,7 +547,7 @@ export class NetworkView {
     if (!P) return;
     const z = cam.zoom;
     const vx0 = cam.x - 20, vy0 = cam.y - 20, vx1 = cam.x + cam.vw / z + 20, vy1 = cam.y + cam.vh / z + 20;
-    const stems = BUCKETS.map(() => null);
+    const stems = new Array(NL).fill(null);
     for (let k = 0; k < P.length; k += PL) {
       if (P[k + 9] !== 1) continue;
       const ex = P[k + 6], ey = P[k + 7];
@@ -525,12 +561,7 @@ export class NetworkView {
     // it completes.
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    for (let k = 0; k < BUCKETS.length; k++) {
-      if (!stems[k]) continue;
-      ctx.strokeStyle = `rgba(236,226,206,${BUCKETS[k].a * 0.9})`;
-      ctx.lineWidth = Math.max(BUCKETS[k].w * 0.85, (0.3 + 0.07 * k) / z);
-      ctx.stroke(stems[k]);
-    }
+    for (let k = 0; k < NL; k++) if (stems[k]) this.strokeKey(ctx, k, stems[k], z, false);
   }
 
   // Resource view: tips simply extend as thin lines.
