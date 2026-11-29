@@ -225,7 +225,7 @@ function buildHalo(w, f) {
 }
 
 // Leaf fall: a few patches of fresh leaves land on the litter. Each is a new
-// food source in the litter's top two rows, where there's no food already.
+// food source in the litter's top three rows, where there's no food already.
 // Returns the new foods.
 export function dropLeaves(w, rng, patches = 3) {
   const added = [];
@@ -233,7 +233,7 @@ export function dropLeaves(w, rng, patches = 3) {
     const cx = rng.int(10, GW - 10), half = rng.int(8, 18);
     const cells = [];
     for (let x = Math.max(0, cx - half); x < Math.min(GW, cx + half); x++) {
-      for (let y = w.litterTop[x]; y < Math.min(w.ground[x], w.litterTop[x] + 2); y++) {
+      for (let y = w.litterTop[x]; y < Math.min(w.ground[x], w.litterTop[x] + 3); y++) {
         const i = y * GW + x;
         // Free litter, or where earlier fallen leaves have rotted away.
         const f0 = w.food[i] === -1 ? null : w.foods[w.food[i]];
@@ -241,9 +241,9 @@ export function dropLeaves(w, rng, patches = 3) {
         if (w.type[i] === LITTER && (!f0 || spent)) cells.push(i);
       }
     }
-    if (cells.length < half * 2) continue; // mostly taken (another pile, the log)
+    if (cells.length < half * 3) continue; // mostly taken (another pile, the log)
     const id = w.foods.length;
-    const f = { id, kind: 'fallen', cx, half, cells, leach: 0.0009, perCell: 0.6 };
+    const f = { id, kind: 'fallen', cx, half, cells, leach: 0.0004, perCell: 1.0 };
     for (const i of cells) {
       const old = w.food[i];
       if (old !== -1) { w.foods[old].stock -= Math.max(0, w.cellStock[i]); w.foods[old].cells = w.foods[old].cells.filter((c) => c !== i); }

@@ -62,12 +62,23 @@ const D_DIE = 0.4;          // a dead-end cord thinner than this (and old enough
 const D_DIE_INNER = 0.38;   // a cord between two living parts dies only this thin
 const RETRACT_PER_STEP = 4; // cords a dead branch loses per slow step
 const SETTLE_SPAN = 2;       // columns either side a settling column moves with
+const DORMANT_FLOOR = 0.05;  // least activity a cord keeps in dry or cold soil
 const SPENT_THIN = 6;        // how much faster cords thin in used-up food
 const RECYCLE = 0.2;        // share of a dying cord's biomass recovered
 const D_MAX = 4.0;
 const D_GAIN = 2.2;          // target thickness = D_MIN + D_GAIN * sqrt(flow per hour)
 const THICKEN = 0.06;        // per hour, toward a thicker target
 const THIN = 0.006;          // per hour, toward a thinner target (unused cords fade over weeks)
+// Starvation: a piece whose reserves are below FLOOR_STEPS of its own
+// upkeep is hungry. It only grows from what's above that floor, gives up
+// tips stalled for GIVE_UP_H, branches HUNGRY_BRANCH as often, and breaks
+// down its idle cords HUNGRY_THIN times faster, recovering HUNGRY_RECYCLE.
+const FLOOR_STEPS = 24;      // slow steps (2 h each): two days of upkeep
+const GIVE_UP_H = 72;
+const SCOUT_SCENT = 0.6;      // food scent above which a hungry piece's tip keeps growing (close to food)
+const HUNGRY_BRANCH = 0.2;
+const HUNGRY_THIN = 4;
+const HUNGRY_RECYCLE = 0.5;
 const GRACE_H = 48;          // young cords can't die
 
 // --- Food scent (coarse field) -------------------------------------------------------
@@ -117,6 +128,7 @@ export function createNetwork(world) {
     // off from food can't draw on food found elsewhere.
     pools: [0],      // reserves per piece
     caps: [STORE_BASE], // storage per piece
+    upkeep: [0],     // upkeep per slow step, per piece
     pieces: 1,       // pieces with at least one cord
     root: -1,
     spore: null,
@@ -187,10 +199,19 @@ export function stepNetwork(net, rng, minute) {
     // Growth needs biomass in the store, and is slower at the end of a
     // long, thin supply line.
     const piece = net.nComp[tip.node];
-    tip.starved = (net.pools[piece] || 0) < SEG_COST;
+    const floor = (net.upkeep[piece] || 0) * FLOOR_STEPS;
+    const hungry = (net.pools[piece] || 0) < floor;
+    // Growth spends only what's above the piece's upkeep reserve, except
+    // for tips that smell food close by: a hungry colony still pushes on
+    // toward food it can sense.
+    const scout = hungry && scentAt(net, x, y) > SCOUT_SCENT;
+    tip.starved = (net.pools[piece] || 0) - SEG_COST < (scout ? 0 : floor);
     tip.rate = tip.dormant || tip.starved ? 0 : BASE_SPEED * f * tip.eff; // units/hour
     // How long it's been stalled, so brief stalls don't make it flicker.
     tip.idleH = tip.rate === 0 ? (tip.idleH || 0) + dtH : 0;
+    // A hungry piece gives up tips that have been stalled for days; their
+    // cords, carrying nothing now, then die back and are recycled.
+    if (hungry && !scout && tip.starved && tip.idleH > GIVE_UP_H) { tip.dead = true; continue; }
     if (tip.rate === 0) continue;
 
     tip.acc += tip.rate * dtH;
@@ -249,7 +270,8 @@ export function stepNetwork(net, rng, minute) {
       const inFood = w.food[pc] !== -1 && w.cellStock[pc] > 0;
       const pc2 = net.nComp[nd];
       const fed = 1 + FED_BRANCH * Math.min(1, (net.pools[pc2] || 0) / (net.caps[pc2] || STORE_BASE)) * tip.eff;
-      const p = (BRANCH_BASE + BRANCH_RICH * w.nutrient[pc] + (inFood ? BRANCH_FOOD : 0)) * fed;
+      const hungryHere = (net.pools[pc2] || 0) < (net.upkeep[pc2] || 0) * FLOOR_STEPS;
+      const p = (BRANCH_BASE + BRANCH_RICH * w.nutrient[pc] + (inFood ? BRANCH_FOOD : 0)) * fed * (hungryHere ? HUNGRY_BRANCH : 1);
       if (rng() < p) {
         const side = rng() < 0.5 ? -1 : 1;
         const bt = addTip(net, nd, tip.ang + side * rng.range(0.5, 1.1), tip.eff);
@@ -431,18 +453,34 @@ function route(net) {
   }
 }
 
+const eb0 = (net, e) => net.eb[e];
+
 function upkeepAndAdapt(net, minute) {
   const { ea, eD, eQ, eLen, eBorn } = net;
   // Upkeep: living cords cost something to maintain, paid by their own
   // piece. A piece that can't pay starts to wither.
   const P = net.pools.length;
   const cost = new Float64Array(P);
-  for (let e = 0; e < net.edgeCount; e++) if (ea[e] >= 0) cost[net.nComp[ea[e]]] += eD[e] * eLen[e];
-  const starvingPiece = new Uint8Array(P);
+  const w0 = net.world;
+  // How active each cord can be where it lies (moisture, temperature): in
+  // dry or cold soil a cord idles through it, costing less and wasting
+  // away more slowly, instead of dying just because nothing grows.
+  const act = net.act && net.act.length >= net.edgeCount ? net.act : (net.act = new Float32Array(net.ea.length));
+  for (let e = 0; e < net.edgeCount; e++) {
+    if (ea[e] < 0) continue;
+    const my = (net.ny[ea[e]] + net.ny[eb0(net, e)]) / 2;
+    const cm = cellAt((net.nx[ea[e]] + net.nx[eb0(net, e)]) / 2, my);
+    act[e] = Math.max(DORMANT_FLOOR, activity(w0, cm, my, minute));
+    cost[net.nComp[ea[e]]] += eD[e] * eLen[e] * (0.3 + 0.7 * act[e]);
+  }
+  const starvingPiece = new Uint8Array(P), hungryPiece = new Uint8Array(P);
+  net.upkeep = new Array(P).fill(0);
   for (let k = 0; k < P; k++) {
     const c = cost[k] * (UPKEEP * SLOW_H) / SEG;
+    net.upkeep[k] = c;
     starvingPiece[k] = c > net.pools[k] ? 1 : 0;
     net.pools[k] = Math.max(0, net.pools[k] - c);
+    hungryPiece[k] = net.pools[k] < c * FLOOR_STEPS ? 1 : 0;
   }
 
   const { eb, nDeg } = net;
@@ -465,7 +503,8 @@ function upkeepAndAdapt(net, minute) {
     // Hyphae in food that's used up are broken down quickly.
     const cm = cellAt((net.nx[ea[e]] + net.nx[eb[e]]) / 2, (net.ny[ea[e]] + net.ny[eb[e]]) / 2);
     const spent = cm >= 0 && w.food[cm] !== -1 && w.cellStock[cm] <= 0.02;
-    const thin = THIN * (spent ? SPENT_THIN : 1);
+    const idleHungry = hungryPiece[net.nComp[ea[e]]] && Math.abs(eQ[e]) < 0.02;
+    const thin = THIN * (spent ? SPENT_THIN : 1) * (idleHungry ? HUNGRY_THIN : 1) * (spent ? 1 : act[e]);
     eD[e] += (target - eD[e]) * Math.min(1, (target > eD[e] ? THICKEN : thin) * SLOW_H);
     if (starvingPiece[net.nComp[ea[e]]]) eD[e] *= 1 - 0.02 * SLOW_H;
     // Unused, thin, old cords die back from their free ends: one cord per
@@ -486,7 +525,8 @@ function upkeepAndAdapt(net, minute) {
     for (const e of kill) {
       if (ea[e] < 0) continue;
       // Retracting hyphae are broken down and part of them recycled.
-      net.pools[net.nComp[ea[e]]] += RECYCLE * SEG_COST * eLen[e] / SEG;
+      const k = net.nComp[ea[e]];
+      net.pools[k] += (hungryPiece[k] ? HUNGRY_RECYCLE : RECYCLE) * SEG_COST * eLen[e] / SEG;
       killEdge(net, e);
     }
     doomed.length = 0;
@@ -715,6 +755,18 @@ function passable(w, x, y) {
 
 // How fast a tip can grow here, 0..1: moisture, temperature, soil
 // resistance and oxygen (scarce deep down).
+// How active hyphae can be here: moisture and temperature only (what makes
+// them go dormant), 0..1.
+function activity(w, c, y, minute) {
+  if (c < 0) return 0;
+  const t = w.type[c];
+  const sat = w.moisture[c];
+  let fm = smooth(0.3, 0.75, sat / Math.max(0.2, FC[t]));
+  if (sat > 0.95) fm *= 0.5;
+  const fT = Math.max(0, Math.min(1, (soilTemp(minute, y / CELL - 30) - 3) / 17));
+  return fm * fT;
+}
+
 function growthFactor(w, c, y, minute) {
   if (c < 0) return 0;
   const t = w.type[c];
