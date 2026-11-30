@@ -12,6 +12,9 @@ const CAP = [222, 190, 62], CAP_MID = [204, 138, 50];
 const GILL_YOUNG = [196, 196, 110], GILL_RIPE = [70, 54, 52];
 const ROT = [96, 72, 46];
 const SPORE = [74, 52, 58];
+// Spores in the air catch the light: a pale dusty brown, so a puff shows
+// against the dark wood and night sky.
+const SPORE_AIR = [196, 178, 160];
 
 const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
 const rgb = (c, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
@@ -48,6 +51,38 @@ function layout(seed) {
 export class MushroomView {
   constructor() {
     this.items = new Map(); // id -> { f, caps, p (shown), t (shown) }
+    this.puffs = [];        // spore puffs in the air
+  }
+
+  // Spore puffs from the sim: each drifts on the wind from its cap to where
+  // it lands (taking or not is the sim's business: a colony that takes
+  // starts growing there).
+  addPuffs(evts, now) {
+    for (const e of evts || []) {
+      if (this.puffs.length > 40) break;
+      const dist = Math.abs(e.tx - e.fx);
+      this.puffs.push({ ...e, t0: now, dur: 1800 + Math.min(2600, dist * 3), seed: Math.random() * 1e6 });
+    }
+  }
+
+  drawPuffs(ctx, now) {
+    if (!this.puffs.length) return;
+    this.puffs = this.puffs.filter((p) => now - p.t0 < p.dur);
+    for (const p of this.puffs) {
+      const u = (now - p.t0) / p.dur;
+      const lift = 40 + Math.abs(p.tx - p.fx) * 0.25;
+      const r = rand(Math.floor(p.seed));
+      for (let k = 0; k < 26; k++) {
+        // Each spore a little behind or ahead, spread around the puff.
+        const uk = clamp01(u * 1.15 - r() * 0.15);
+        const x = p.fx + (p.tx - p.fx) * uk + (r() - 0.5) * 14 * Math.sin(uk * Math.PI);
+        const y = p.fy + (p.ty - p.fy) * uk * uk - lift * Math.sin(uk * Math.PI) + (r() - 0.5) * 10 * Math.sin(uk * Math.PI);
+        const a = 0.55 * Math.sin(Math.min(1, uk * 1.3) * Math.PI) + (uk > 0.95 ? 0.2 : 0);
+        if (a <= 0.02) continue;
+        ctx.fillStyle = rgb(SPORE_AIR, a);
+        ctx.fillRect(x - 1.1, y - 1.1, 2.2, 2.2);
+      }
+    }
   }
 
   set(fruits) {
@@ -61,7 +96,7 @@ export class MushroomView {
     for (const id of this.items.keys()) if (!seen.has(id)) this.items.delete(id);
   }
 
-  clear() { this.items.clear(); }
+  clear() { this.items.clear(); this.puffs = []; }
 
   // Ease shown growth toward the sim's, so it grows smoothly between
   // snapshots (a cluster takes days; a snapshot comes several times a

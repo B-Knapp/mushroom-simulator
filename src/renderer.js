@@ -77,6 +77,7 @@ export class Renderer {
   setNetwork(snap) {
     this.network.set(snap, performance.now());
     this.mushrooms.set(snap.fruits);
+    if (snap.spores && snap.spores.length) this.mushrooms.addPuffs(snap.spores, performance.now());
   }
 
   // Windfall: a branch or trunk drops onto the litter, then becomes part of
@@ -168,6 +169,7 @@ export class Renderer {
     const dtM = this.lastMush ? Math.min(0.1, (now - this.lastMush) / 1000) : 0;
     this.lastMush = now;
     this.mushrooms.draw(ctx, cam, dtM, this.topAt);
+    this.mushrooms.drawPuffs(ctx, now);
 
     if (this.flowView && !this.resourceView) {
       // Flow view: the world dimmed so the coloured cords read clearly.

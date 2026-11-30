@@ -13,6 +13,7 @@ import { GW, GH, CELL } from '../config.js';
 import { AIR, FC, WOOD } from '../soilTypes.js';
 import { yearDay } from '../season.js';
 import { soilTemp } from './environment.js';
+import { seedColony } from './network.js';
 
 const SEASON = [170, 268];   // year days when it can fruit (late summer to the end of autumn)
 const TEMP = [5, 17];        // °C near the surface
@@ -77,8 +78,53 @@ export function startFruiting(net, rng, minute) {
   });
 }
 
+// Spores. While a cluster sheds (its mature days), now and then a puff of
+// spores is carried off on the wind: most of the way a short hop, now and
+// then far. Where it lands decides everything. On fresh wood that no
+// colony has claimed, it may take and start a colony of its own; anywhere
+// else (soil, leaves, wood already taken) it comes to nothing, as nearly
+// all spores do. Each puff is reported for the renderer to show.
+const PUFF_CHANCE = 0.15;     // chance per slow step a shedding cluster sends a puff that matters
+const DRIFT = 120;            // cells: the typical distance a puff is carried
+const SPREAD = 15;            // cells: a puff's spores settle this far either side of where it comes down
+const WASH_ROWS = 5;          // rows below the surface rain can carry spores to wood
+const CLAIM_RADIUS = 6;       // cells: wood with a colony's node this close is taken
+const TAKE_CHANCE = 0.6;      // chance a spore on free wood actually takes
+
+function sporePuff(net, f, rng, minute) {
+  const w = net.world;
+  const dir = rng() < 0.5 ? -1 : 1;
+  const dist = -Math.log(1 - rng() * 0.999) * DRIFT;
+  const tx = Math.round(f.gx + dir * dist);
+  const ev = { fx: f.x, fy: f.y - 20, tx: tx * CELL + CELL / 2, ty: 0, ok: false };
+  net.sporeEvents.push(ev);
+  if (tx < 1 || tx >= GW - 1) { ev.tx = Math.max(0, Math.min(GW - 1, tx)) * CELL; ev.ty = f.y - 200; return; }
+  ev.ty = surfaceRow(w, tx) * CELL;
+  // The puff's spores settle over a stretch either side: the first bit of
+  // free wood among them (nearest the middle) is where one may take.
+  for (let k = 0; k <= SPREAD; k++) {
+    for (const x of k ? [tx - k, tx + k] : [tx]) {
+      if (x < 1 || x >= GW - 1) continue;
+      // Wood at the surface, or buried just under it (rain washes spores
+      // down into the litter and topsoil).
+      const top = surfaceRow(w, x);
+      let wy = -1;
+      for (let y = top; y < Math.min(GH, top + WASH_ROWS); y++) {
+        const c = y * GW + x;
+        if (w.type[c] === WOOD && w.food[c] !== -1 && w.cellStock[c] > BASE_STOCK && !w.gone[c]) { wy = y; break; }
+      }
+      if (wy < 0) continue;
+      if (nearestNode(net, x * CELL + CELL / 2, wy * CELL + CELL / 2, CLAIM_RADIUS * CELL) >= 0) continue;
+      if (rng() > TAKE_CHANCE) return;
+      ev.ok = true; ev.tx = x * CELL + CELL / 2; ev.ty = top * CELL;
+      ev.gen = seedColony(net, ev.tx, wy * CELL + CELL / 2, rng, minute);
+      return;
+    }
+  }
+}
+
 // Each slow step: growth, opening, shedding, collapse.
-export function stepFruits(net, dtH) {
+export function stepFruits(net, dtH, rng, minute) {
   const w = net.world;
   for (const f of net.fruits) {
     if (f.phase === 'gone') continue;
@@ -95,8 +141,9 @@ export function stepFruits(net, dtH) {
       f.lastStock = f.stock;
       if (f.stallH > STALL_H && p < 0.5) { abort(f); continue; }
       if (p >= 1) { f.phase = 'mature'; f.h = 0; f.pull = 0; }
-    } else if (f.phase === 'mature' && f.h >= MATURE_H) {
-      f.phase = 'collapse'; f.h = 0;
+    } else if (f.phase === 'mature') {
+      if (rng && rng() < PUFF_CHANCE) sporePuff(net, f, rng, minute);
+      if (f.h >= MATURE_H) { f.phase = 'collapse'; f.h = 0; }
     } else if ((f.phase === 'collapse' && f.h >= COLLAPSE_H) || (f.phase === 'abort' && f.h >= ABORT_H)) {
       rot(w, f, (f.phase === 'collapse' ? ROT_BACK * f.cost : f.stock * ROT_BACK));
       f.phase = 'gone';

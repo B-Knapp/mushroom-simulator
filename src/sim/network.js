@@ -28,6 +28,7 @@ import { startFruiting, stepFruits, fruitSnapshot } from './fruiting.js';
 const SEG = 6;               // world units per segment
 const BASE_SPEED = 3.4;      // units per simulated hour in ideal conditions
 const SEG_COST = 0.6;        // biomass per new segment
+const SPORE_SEED = 6;        // what a wind-blown spore brings to a new colony (a planted one: SPORE_RESERVE)
 const SPORE_RESERVE = 70;    // biomass a spore starts with
 const SENSE_DIST = 14;       // how far ahead a tip samples, units
 const TURN_STEPS = [-0.45, -0.22, 0, 0.22, 0.45];
@@ -155,6 +156,10 @@ export function createNetwork(world) {
     // digesting, never by the network, so new food doesn't soak up the
     // colony's reserves.
     nB: new Float32Array(cap), nBcap: new Float32Array(cap),
+    // Which individual (genotype) each node belongs to: the planted spore's
+    // colony is 1, each colony a spore starts gets its own. Rivals don't fuse.
+    nGen: new Int32Array(cap),
+    nextGen: 2,
     nC: new Float32Array(cap), // fullness after the last transport (warm start)
     pool: 0,         // total reserves, for display
     pools: [0],      // reserves per piece (nodes plus tips)
@@ -164,6 +169,7 @@ export function createNetwork(world) {
     spore: null,
     fusions: 0,
     fruits: [],      // mushroom clusters (see fruiting.js)
+    sporeEvents: [], // spore puffs since the last snapshot (for the renderer)
     nextFruitId: 1,
     // How tips have ended: fused, lost (their cord died under them), gave up, blocked.
     tipEnds: { fused: 0, lost: 0, gaveUp: 0, blocked: 0 },
@@ -191,6 +197,29 @@ export function plantSpore(net, x, y, minute) {
   net.spore = { x, y, germinated: false, wetHours: 0, planted: minute };
   net.version++;
   return true;
+}
+
+// How many individual colonies are alive.
+function countColonies(net) {
+  const seen = new Set();
+  for (let i = 0; i < net.nodeCount; i++) if (net.nAlive[i]) seen.add(net.nGen[i]);
+  return seen.size;
+}
+
+// A spore that landed on fresh wood starts a colony of its own: a new
+// individual, with the little a spore carries to start on.
+export function seedColony(net, x, y, rng, minute) {
+  const gen = net.nextGen++;
+  const root = addNode(net, x, y, 0, 0, minute);
+  net.nGen[root] = gen;
+  net.nS[root] = SPORE_SEED; net.nX[root] = SPORE_SEED;
+  const a0 = rng() * Math.PI * 2;
+  for (let k = 0; k < 3; k++) {
+    const t = addTip(net, root, a0 + (k / 3) * Math.PI * 2 + rng.range(-0.3, 0.3));
+    planSegment(net, t, x, y, rng);
+  }
+  net.version++;
+  return gen;
 }
 
 function germinate(net, rng, minute) {
@@ -285,6 +314,7 @@ export function stepNetwork(net, rng, minute) {
     tip.segs++;
     const nd = addNode(net, px, py, tip.id, tip.segs, minute);
     net.nComp[nd] = net.nComp[tip.node];
+    net.nGen[nd] = net.nGen[tip.node];
     const ne = addEdge(net, tip.node, nd, segLen, minute);
     net.nIn[nd] = ne;
     setEdgeTiming(net, ne, t0, t1, tip.id);
@@ -340,12 +370,19 @@ export function hourlyNetwork(net, rng, minute) {
   volumes(net);
   feed(net);
   release(net);
+  // A colony's origin left with no cords and no food under it slowly
+  // respires what it holds, and dies when that's gone.
+  for (let i = 0; i < net.nodeCount; i++) {
+    if (!net.nAlive[i] || net.nDeg[i] > 0 || !(net.nX[i] > 0) || net.nBcap[i] > 0) continue;
+    net.nS[i] *= 0.99;
+    if (net.nS[i] + net.nB[i] < 0.5) { net.nX[i] = 0; killNode(net, i); }
+  }
   upkeepAndAdapt(net, minute);
   if (net.slowSteps % TRANSPORT_EVERY === 0) transport(net);
   moveWater(net);
   sprout(net, rng, minute);
   startFruiting(net, rng, minute);
-  stepFruits(net, SLOW_H);
+  stepFruits(net, SLOW_H, rng, minute);
   net.slowSteps++;
   if (net.hours % SCENT_EVERY_H < SLOW_H) computeScent(net);
   if (net.deadEdges > 256 && net.deadEdges > net.edgeCount * 0.2) compactEdges(net);
@@ -897,6 +934,7 @@ export function networkSnapshot(net) {
     nodeX: net.nx.slice(0, net.nodeCount),
     nodeF,
     fruits: fruitSnapshot(net),
+    spores: net.sporeEvents.splice(0),
     nodeY: net.ny.slice(0, net.nodeCount),
     edgeA, edgeB, edgeD, edgeQ, edgeT0, edgeT1, edgeOwner, edgeId,
     minute: net.minute,
@@ -914,7 +952,7 @@ export function networkStats(net) {
   }
   return {
     nodes: net.nodeCount - net.deadNodes, edges: net.edgeCount - net.deadEdges,
-    tips: active, dormant: idle, pool: net.pools.reduce((a, b) => a + b, 0), fusions: net.fusions, pieces: net.pieces, mushrooms: net.fruits.length,
+    tips: active, dormant: idle, pool: net.pools.reduce((a, b) => a + b, 0), fusions: net.fusions, pieces: net.pieces, mushrooms: net.fruits.length, colonies: countColonies(net),
     spore: net.spore ? (net.spore.germinated ? 'germinated' : 'waiting') : 'none',
   };
 }
@@ -1106,7 +1144,7 @@ function findFusion(net, tip, x, y) {
       const xx = gx + dx;
       if (xx < 0 || xx >= GW) continue;
       for (let j = net.head[yy * GW + xx]; j !== -1; j = net.next[j]) {
-        if (j === tip.node || !net.nAlive[j]) continue;
+        if (j === tip.node || !net.nAlive[j] || net.nGen[j] !== net.nGen[tip.node]) continue;
         if (net.nOwner[j] === tip.id && tip.segs - net.nSeq[j] < 15) continue;
         if (net.nOwner[j] === tip.parentId && Math.abs(net.nSeq[j] - tip.branchSeq) < 6) continue;
         const ddx = net.nx[j] - x, ddy = net.ny[j] - y;
@@ -1158,6 +1196,13 @@ function planSegment(net, tip, x, y, rng) {
   const pc = cellAt(px, py);
   if (pc >= 0 && w.food[pc] !== -1 && w.cellStock[pc] > 0) return;
   const hit = findCrossing(net, tip, x, y, px, py);
+  // A rival colony's cord: they don't fuse. The tip turns away from it, so
+  // the two hold a boundary between them.
+  if (hit && net.nGen[hit.j] !== net.nGen[tip.node]) {
+    tip.ang += (rng() < 0.5 ? -1 : 1) * (1.6 + rng() * 0.8);
+    tip.blocked++;
+    return;
+  }
   // (A young branch grows past: it's still leaving the cord it came from.)
   if (hit && tip.segs >= CROSS_MIN_SEGS && rng() < CROSS_FUSE_CHANCE) return fuseWith(net, tip, x, y, hit.j);
   return planNear(net, tip, x, y, px, py, rng);
@@ -1174,6 +1219,7 @@ function fuseWith(net, tip, x, y, j) {
   for (let k = 0; k < 3; k++) {
     const hit = findCrossing(net, tip, x, y, net.nx[j], net.ny[j], j);
     if (!hit || hit.j === j) break;
+    if (net.nGen[hit.j] !== net.nGen[tip.node]) return; // a rival in the way: no fusion
     j = hit.j;
   }
   const dx = net.nx[j] - x, dy = net.ny[j] - y;
@@ -1249,7 +1295,7 @@ function addNode(net, x, y, owner, seq, minute) {
   net.nx[i] = x; net.ny[i] = y;
   net.nOwner[i] = owner; net.nSeq[i] = seq; net.nBorn[i] = minute;
   net.nDeg[i] = 0; net.nAlive[i] = 1; net.nIn[i] = -1; net.nFuse[i] = -1; net.nComp[i] = 0;
-  net.nS[i] = 0; net.nX[i] = 0; net.nC[i] = 0; net.nV[i] = VOL_BASE; net.nB[i] = 0; net.nBcap[i] = 0;
+  net.nS[i] = 0; net.nX[i] = 0; net.nC[i] = 0; net.nV[i] = VOL_BASE; net.nB[i] = 0; net.nBcap[i] = 0; net.nGen[i] = 1;
   const c = cellAt(x, y);
   net.next[i] = net.head[c];
   net.head[c] = i;
@@ -1280,11 +1326,14 @@ function killEdge(net, e) {
     const [p, q] = da > 0 || db <= 0 ? [a, b] : [b, a];
     net.dying.push(net.nx[p], net.ny[p], net.nx[q], net.ny[q], da <= 0 && db <= 0 ? 1 : 0);
   }
+  // A colony's origin (where its spore took) lives on with what it holds
+  // even with no cords left, and can sprout again when things improve.
+  const keepA = net.nX[a] > 0, keepB = net.nX[b] > 0;
   // What a node cut loose was holding goes back to the end that's left.
-  if (da <= 0 && db > 0) { net.nS[b] += net.nS[a] + net.nB[a]; net.nS[a] = 0; net.nB[a] = 0; }
-  if (db <= 0 && da > 0) { net.nS[a] += net.nS[b] + net.nB[b]; net.nS[b] = 0; net.nB[b] = 0; }
-  if (da <= 0) killNode(net, a);
-  if (db <= 0) killNode(net, b);
+  if (da <= 0 && db > 0 && !keepA) { net.nS[b] += net.nS[a] + net.nB[a]; net.nS[a] = 0; net.nB[a] = 0; }
+  if (db <= 0 && da > 0 && !keepB) { net.nS[a] += net.nS[b] + net.nB[b]; net.nS[b] = 0; net.nB[b] = 0; }
+  if (da <= 0 && !keepA) killNode(net, a);
+  if (db <= 0 && !keepB) killNode(net, b);
 }
 
 // A tip that stops (fused, given up) leaves what it carried at its node.
@@ -1338,7 +1387,7 @@ function compactNodes(net) {
       net.nx[k] = net.nx[i]; net.ny[k] = net.ny[i];
       net.nOwner[k] = net.nOwner[i]; net.nSeq[k] = net.nSeq[i];
       net.nBorn[k] = net.nBorn[i]; net.nDeg[k] = net.nDeg[i]; net.nAlive[k] = 1; net.nIn[k] = net.nIn[i]; net.nFuse[k] = net.nFuse[i]; net.nComp[k] = net.nComp[i];
-      net.nS[k] = net.nS[i]; net.nX[k] = net.nX[i]; net.nC[k] = net.nC[i]; net.nV[k] = net.nV[i]; net.nB[k] = net.nB[i]; net.nBcap[k] = net.nBcap[i];
+      net.nS[k] = net.nS[i]; net.nX[k] = net.nX[i]; net.nC[k] = net.nC[i]; net.nV[k] = net.nV[i]; net.nB[k] = net.nB[i]; net.nBcap[k] = net.nBcap[i]; net.nGen[k] = net.nGen[i];
     }
     k++;
   }
@@ -1367,7 +1416,7 @@ function compactNodes(net) {
 }
 
 function growNodes(net) {
-  for (const key of ['nx', 'ny', 'nOwner', 'nSeq', 'nBorn', 'nDeg', 'nAlive', 'next', 'nIn', 'nFuse', 'nComp', 'nS', 'nX', 'nV', 'nC', 'nB', 'nBcap']) net[key] = grow(net[key]);
+  for (const key of ['nx', 'ny', 'nOwner', 'nSeq', 'nBorn', 'nDeg', 'nAlive', 'next', 'nIn', 'nFuse', 'nComp', 'nS', 'nX', 'nV', 'nC', 'nB', 'nBcap', 'nGen']) net[key] = grow(net[key]);
 }
 
 function growEdges(net) {
