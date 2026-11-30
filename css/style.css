@@ -49,7 +49,7 @@ html, body {
 }
 
 .title { font-weight: 600; letter-spacing: 0.02em; margin-right: 6px; }
-.clock { font-variant-numeric: tabular-nums; color: #d8c9ad; min-width: 15em; }
+.clock { font-variant-numeric: tabular-nums; color: #d8c9ad; min-width: 19em; }
 .seed { color: #b9a988; font-variant-numeric: tabular-nums; margin: 0 4px; }
 
 button {
@@ -100,6 +100,7 @@ button.active {
 .sw.water { background: #2f7dff; box-shadow: 0 0 6px #2f7dff; }
 .sw.food { background: #ffae3c; box-shadow: 0 0 6px #ffae3c; }
 .clock .wx { color: #9fb6c9; margin-left: 4px; }
+.clock .season { color: #cdb98f; margin-left: 4px; }
 
 #hint {
   position: absolute;

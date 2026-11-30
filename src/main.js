@@ -130,7 +130,9 @@ function formatClock(s) {
   const hh = String(Math.floor(m / 60)).padStart(2, '0');
   const mm = String(m % 60).padStart(2, '0');
   const f = Math.round(s.airTemp * 9 / 5 + 32);
-  return `Day ${day} · ${hh}:${mm}<span class="wx">${f}°F${s.raining ? ' · Rain' : ''}</span>`;
+  const se = s.season;
+  const when = se ? `<span class="season">${se.name}${se.year > 1 ? `, year ${se.year}` : ''}</span>` : '';
+  return `Day ${day} · ${hh}:${mm}${when}<span class="wx">${f}°F${s.raining ? ' · Rain' : ''}</span>`;
 }
 
 // ---- Worker messages ----

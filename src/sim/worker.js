@@ -6,6 +6,7 @@ import { SIM_DT_MIN, SIM_MIN_PER_SEC_AT_1X, START_MINUTE, ENV_EVERY_TICKS, GW, G
 import { makeRng, subSeed } from '../rng.js';
 import { generateWorld, dropLeaves } from './world.js';
 import { createEnvironment, stepEnvironment, startRain, airTemp } from './environment.js';
+import { leafFall, seasonOf } from '../season.js';
 import { createNetwork, plantSpore, stepNetwork, hourlyNetwork, networkSnapshot, networkStats, decaySnapshot } from './network.js';
 
 const LOOP_MS = 8;             // how often the loop wakes up
@@ -27,7 +28,6 @@ let lastNet = 0;
 // Rolling performance stats.
 let tickMsAvg = 0;
 let rateWindowStart = 0;
-const LEAF_FALL_DAYS = 25;
 let rateWindowMin = 0;
 let actualRate = 0;
 
@@ -60,15 +60,15 @@ function tick(s) {
   if (s.ticks % ENV_EVERY_TICKS === 0) {
     stepEnvironment(s.env, s.minute, s.weatherRng);
     hourlyNetwork(s.net, s.rng, s.minute);
-    // Leaf fall every LEAF_FALL_DAYS (a stand-in until seasons arrive).
-    const day = Math.floor(s.minute / 1440);
-    if (s.minute >= START_MINUTE && day > 0 && day % LEAF_FALL_DAYS === 0 && day !== s.lastLeafDay) {
-      s.lastLeafDay = day;
-      const added = dropLeaves(s.world, s.leafRng, 4);
+    // Autumn leaf fall: a few drops over the autumn weeks.
+    const patches = leafFall(s.minute, s.lastLeafDay);
+    if (patches) {
+      s.lastLeafDay = Math.floor(s.minute / 1440);
+      const added = dropLeaves(s.world, s.leafRng, patches);
       if (added.length) postMessage({ type: 'leaffall', seed: s.seed, foods: added.map((f) => ({ id: f.id, cells: f.cells })) });
     }
   }
-  // Later phases plug in here: transport, organisms, seasons.
+  // Later phases plug in here: organisms.
 }
 
 function sendWorld(s) {
@@ -165,6 +165,7 @@ function loop() {
       raining: sim.env.rainLeft > 0,
       rainLeft: sim.env.rainLeft,
       airTemp: airTemp(sim.minute),
+      season: seasonOf(sim.minute),
     });
   }
 

@@ -15,6 +15,9 @@
 
 import { GW, GH, ENV_EVERY_TICKS, SIM_DT_MIN } from '../config.js';
 import { AIR, ROCK, WOOD, FC, PERM } from '../soilTypes.js';
+import { airTemp, soilTemp, sunHeight, wetness } from '../season.js';
+
+export { airTemp, soilTemp };
 
 const STEP_MIN = ENV_EVERY_TICKS * SIM_DT_MIN; // simulated minutes per env step
 
@@ -86,20 +89,8 @@ export function createEnvironment(world) {
     steps: 0,
     rain: 0,        // current rain intensity (saturation added per step at the surface)
     rainLeft: 0,    // simulated minutes of rain remaining
-    nextShower: -1, // minute of the next automatic shower (simple weather until Phase 4)
+    nextShower: -1, // minute of the next automatic shower
   };
-}
-
-// Air temperature at the surface, °C. Seasons arrive in Phase 4.
-export function airTemp(minute) {
-  const hour = (minute % 1440) / 60;
-  return 12 + 5 * Math.sin(((hour - 9) / 24) * Math.PI * 2);
-}
-
-// Soil temperature at a given depth below the soil line (in cells).
-export function soilTemp(minute, depthCells) {
-  const damp = Math.exp(-Math.max(0, depthCells) / 10);
-  return 11 + (airTemp(minute) - 11) * damp;
 }
 
 export function startRain(env, hours = 8, intensity = 0.5 * S) {
@@ -107,13 +98,14 @@ export function startRain(env, hours = 8, intensity = 0.5 * S) {
   env.rainLeft = hours * 60;
 }
 
-// Simple weather until seasons arrive in Phase 4: a random shower every
-// few days.
+// Weather: a random shower every few days, more often and longer in the
+// wet seasons (autumn, winter), with longer dry spells in summer.
 function weather(env, minute, rng) {
-  if (env.nextShower < 0) env.nextShower = minute + rng.range(2, 6) * 1440;
+  const wet = wetness(minute);
+  if (env.nextShower < 0) env.nextShower = minute + rng.range(2, 6) * 1440 / wet;
   if (minute >= env.nextShower) {
-    if (env.rainLeft <= 0) startRain(env, rng.range(3, 10), 0.5 * S * rng.range(0.6, 1.2));
-    env.nextShower = minute + rng.range(3, 9) * 1440;
+    if (env.rainLeft <= 0) startRain(env, rng.range(3, 10) * wet, 0.5 * S * rng.range(0.6, 1.2));
+    env.nextShower = minute + rng.range(3, 9) * 1440 / wet;
   }
 }
 
@@ -229,8 +221,7 @@ export function stepEnvironment(env, minute, rng) {
   // 4. Evaporation from the top cells, stronger when warm and in daylight.
   {
     const T = airTemp(minute);
-    const hour = (minute % 1440) / 60;
-    const daylight = Math.max(0.15, Math.sin(((hour - 6) / 12) * Math.PI));
+    const daylight = Math.max(0.15, sunHeight(minute));
     const rate = env.rainLeft > 0 ? 0 : EVAP_BASE * Math.max(0.2, 1 + (T - 15) / 12) * daylight;
     for (let x = 0; x < GW; x++) {
       const top = surface[x];

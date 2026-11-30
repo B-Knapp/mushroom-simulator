@@ -1,6 +1,7 @@
 // Draws the world under the camera. Rendering is decoupled from the
 // simulation: it draws the latest snapshot at display rate.
 
+import { sunHeight } from './season.js';
 import { WORLD_W, WORLD_H, CELL, GW } from './config.js';
 import { Overlays } from './render/overlays.js';
 import { NetworkView } from './render/network.js';
@@ -197,8 +198,7 @@ const NIGHT_MEAN = 0.35;
 
 // 0 at midday, 1 through the night, with soft dawn and dusk.
 function nightFactor(minute) {
-  const hour = (minute % 1440) / 60;
-  const sun = Math.sin(((hour - 6) / 12) * Math.PI); // > 0 between 6:00 and 18:00
+  const sun = sunHeight(minute); // > 0 between sunrise and sunset (later and earlier in summer)
   const t = Math.max(0, Math.min(1, (sun + 0.15) / 0.5));
   return 1 - t * t * (3 - 2 * t);
 }
