@@ -68,6 +68,8 @@ const CREAM = [236, 226, 206];
 const RES_EMPTY = [150, 152, 160], RES_FULL = [255, 205, 85];
 // How faded the cord under a starving tip is drawn (0..1, as withering).
 const STARVE_FADE = 0.8;
+// Flow below this (biomass per hour) isn't shown as moving.
+const FLOW_MIN = 0.03;
 const mixed = (rgb, a) => `rgb(${SOIL_TONE.map((s, i) => Math.round(s + (rgb[i] - s) * a)).join(',')})`;
 // Most the drawn thickness may change in one frame, so it stays smooth at
 // high speed.
@@ -609,8 +611,11 @@ export class NetworkView {
 
   // How much a cord carries, 0..1 of the busiest (square root, so smaller
   // flows still show).
+  // How much a cord carries, 0..1 of the busiest; trickles below FLOW_MIN
+  // (a cord keeping itself and its neighbours going) count as none.
   flowOf(e) {
-    return this.qTop > 0 ? Math.sqrt(Math.abs(this.Q[e]) / this.qTop) : 0;
+    const q = Math.abs(this.Q[e]);
+    return this.qTop > 0 && q >= FLOW_MIN ? Math.sqrt(q / this.qTop) : 0;
   }
 
   // Normal view: faint specks streaming inside busy cords, downstream, faster

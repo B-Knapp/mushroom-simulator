@@ -71,6 +71,7 @@ const D_DIE = 0.4;          // a dead-end cord thinner than this (and old enough
 const D_DIE_INNER = 0.38;   // a cord between two living parts dies only this thin
 const RETRACT_PER_STEP = 4; // cords a dead branch loses per slow step
 const SETTLE_SPAN = 2;       // columns either side a settling column moves with
+const DORMANT_UPKEEP = 0.15;  // share of full upkeep a cord costs while dry or cold mycelium idles
 const DORMANT_FLOOR = 0.05;  // least activity a cord keeps in dry or cold soil
 const SPENT_THIN = 6;        // how much faster cords thin in used-up food
 const RECYCLE = 0.2;        // share of a dying cord's biomass recovered
@@ -88,6 +89,8 @@ const FLOOR_STEPS = 24;      // slow steps (2 h each): two days of upkeep
 const GIVE_UP_H = 72;
 const TIP_WAIT_H = 720;      // how long a stalled tip keeps its cord from dying back
 const STARVE_GIVE_UP_H = 240; // a tip its colony is feeding, but that gets nothing through, gives up after this
+const ADRIFT_EDGES = 12;     // a piece smaller than this, on no food, runs down...
+const ADRIFT_COLONY = 2000;  // ...while the colony's main piece has at least this many cords
 const SPROUT_FULL = 0.8;     // a node this full can put out a new tip...
 const SPROUT_CHANCE = 0.01;  // ...with this chance per slow step
 const SCOUT_SCENT = 0.6;      // food scent above which a hungry piece's tip keeps growing (close to food)
@@ -370,6 +373,19 @@ function findPieces(net) {
   const edges = new Array(k).fill(0);
   for (let e = 0; e < net.edgeCount; e++) if (net.ea[e] >= 0) edges[net.nComp[net.ea[e]]]++;
   net.pieces = edges.filter((n) => n > 0).length;
+  // A small piece that isn't on any food is adrift: cut off with only what
+  // it holds, it doesn't grow or sprout, and runs down and is recycled.
+  // (A big piece, or one with food, carries on as a colony of its own.)
+  const fed = new Uint8Array(k);
+  for (let i = 0; i < N; i++) if (net.nAlive[i] && (net.nBcap[i] > 0 || net.nX[i] > 0)) fed[net.nComp[i]] = 1; // (or the spore)
+  // (Only while the colony's main piece is thriving: when the whole colony
+  // is down to scraps, in a summer drought, the scraps are what it regrows
+  // from, so they're spared.)
+  let biggest = 0;
+  for (let j = 0; j < k; j++) biggest = Math.max(biggest, edges[j]);
+  const small = biggest >= ADRIFT_COLONY ? ADRIFT_EDGES : 0;
+  net.adrift = new Uint8Array(k);
+  for (let j = 0; j < k; j++) net.adrift[j] = edges[j] < small && !fed[j] ? 1 : 0;
   // Upkeep per piece carries over from the last step until it's recomputed.
   if (net.upkeep.length !== k) net.upkeep = new Array(k).fill(0);
   net.pools = new Array(k).fill(0);
@@ -505,7 +521,7 @@ function transport(net) {
     if (t.dead || !nAlive[t.node]) continue;
     const k = net.nComp[t.node];
     const hungry = (net.pools[k] || 0) < floorOf(k);
-    t.unfed = hungry && scentAt(net, net.nx[t.node], net.ny[t.node]) <= SCOUT_SCENT;
+    t.unfed = net.adrift[k] || (hungry && scentAt(net, net.nx[t.node], net.ny[t.node]) <= SCOUT_SCENT);
     t.pull = t.unfed ? 0 : TIP_DRAW * Math.min(1, Math.max(0, 1 - t.buf / TIP_BUF));
     gt[t.node] += t.pull;
   }
@@ -649,7 +665,7 @@ function upkeepAndAdapt(net, minute) {
     const my = (net.ny[ea[e]] + net.ny[eb0(net, e)]) / 2;
     const cm = cellAt((net.nx[ea[e]] + net.nx[eb0(net, e)]) / 2, my);
     act[e] = Math.max(DORMANT_FLOOR, activity(w0, cm, my, minute));
-    const u = eD[e] * eLen[e] * (0.3 + 0.7 * act[e]) * (UPKEEP * SLOW_H) / SEG;
+    const u = eD[e] * eLen[e] * (DORMANT_UPKEEP + (1 - DORMANT_UPKEEP) * act[e]) * (UPKEEP * SLOW_H) / SEG;
     cost[net.nComp[ea[e]]] += u;
     owe[ea[e]] += u / 2; owe[eb0(net, e)] += u / 2;
   }
@@ -664,7 +680,7 @@ function upkeepAndAdapt(net, minute) {
   for (let k = 0; k < P; k++) {
     net.upkeep[k] = cost[k];
     net.pools[k] -= cost[k];
-    hungryPiece[k] = net.pools[k] < cost[k] * FLOOR_STEPS ? 1 : 0;
+    hungryPiece[k] = net.pools[k] < cost[k] * FLOOR_STEPS || (net.adrift && net.adrift[k]) ? 1 : 0;
   }
 
   const { eb, nDeg } = net;
@@ -692,7 +708,8 @@ function upkeepAndAdapt(net, minute) {
     // Hyphae in food that's used up are broken down quickly.
     const cm = cellAt((net.nx[ea[e]] + net.nx[eb[e]]) / 2, (net.ny[ea[e]] + net.ny[eb[e]]) / 2);
     const spent = cm >= 0 && w.food[cm] !== -1 && w.cellStock[cm] <= 0.02;
-    const idleHungry = hungryPiece[net.nComp[ea[e]]] && Math.abs(eQ[e]) < 0.02;
+    const pk = net.nComp[ea[e]];
+    const idleHungry = hungryPiece[pk] && (Math.abs(eQ[e]) < 0.02 || (net.adrift && net.adrift[pk]));
     const thin = THIN * (spent ? SPENT_THIN : 1) * (idleHungry ? HUNGRY_THIN : 1) * (spent ? 1 : act[e]);
     eD[e] += (target - eD[e]) * Math.min(1, (target > eD[e] ? THICKEN : thin) * SLOW_H);
     if (starving[ea[e]] || starving[eb[e]]) eD[e] *= 1 - 0.02 * SLOW_H;
@@ -737,7 +754,7 @@ function sprout(net, rng, minute) {
   for (const t of net.tips) if (!t.dead) active++;
   if (active >= MAX_TIPS) return;
   for (let i = 0; i < net.nodeCount && active < MAX_TIPS; i++) {
-    if (!net.nAlive[i] || net.nDeg[i] > 3) continue;
+    if (!net.nAlive[i] || net.nDeg[i] > 3 || (net.adrift && net.adrift[net.nComp[i]])) continue;
     const have = net.nS[i] + net.nB[i];
     if (have < SPROUT_FULL * (net.nV[i] + net.nBcap[i]) || have < TIP_BUF) continue;
     const c = cellAt(net.nx[i], net.ny[i]);
