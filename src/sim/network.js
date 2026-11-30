@@ -40,7 +40,8 @@ const CROWD_LIMIT = 5;       // nodes per cell above which tips won't branch
 const FUSE_RADIUS = 4.5;
 const FUSE_CHANCE = 0.4; 
 const CROSS_FUSE_CHANCE = 0.3; // a tip meeting a cord across its path fuses (else grows past)
-const FUSE_MIN_SEGS = 6;     // a new tip can't fuse until it has grown this far
+const FUSE_MIN_SEGS = 6;     // a new tip can't home in on a nearby thread until it has grown this far...
+const CROSS_MIN_SEGS = 3;    // ...or fuse with a cord across its path until this far
 
 // The slow step (feeding, transport, upkeep, adaptation) runs with the
 // environment, every SLOW_H simulated hours; per-hour rates are scaled by it.
@@ -76,7 +77,7 @@ const DORMANT_FLOOR = 0.05;  // least activity a cord keeps in dry or cold soil
 const SPENT_THIN = 6;        // how much faster cords thin in used-up food
 const RECYCLE = 0.2;        // share of a dying cord's biomass recovered
 const D_MAX = 4.0;
-const D_GAIN = 2.6;          // target thickness = D_MIN + D_GAIN * sqrt(flow per hour above Q_IDLE)
+const D_GAIN = 3.4;          // target thickness = D_MIN + D_GAIN * sqrt(flow per hour above Q_IDLE)
 const Q_MEMORY_H = 24;       // hours over which a cord's thickness averages its flow
 const Q_IDLE = 0.06;         // flow a cord carries just to keep itself and its neighbours going
 const THICKEN = 0.06;        // per hour, toward a thicker target
@@ -1119,7 +1120,8 @@ function planSegment(net, tip, x, y, rng) {
   const pc = cellAt(px, py);
   if (pc >= 0 && w.food[pc] !== -1 && w.cellStock[pc] > 0) return;
   const hit = findCrossing(net, tip, x, y, px, py);
-  if (hit && rng() < CROSS_FUSE_CHANCE) return fuseWith(net, tip, x, y, hit.j);
+  // (A young branch grows past: it's still leaving the cord it came from.)
+  if (hit && tip.segs >= CROSS_MIN_SEGS && rng() < CROSS_FUSE_CHANCE) return fuseWith(net, tip, x, y, hit.j);
   return planNear(net, tip, x, y, px, py, rng);
 }
 
