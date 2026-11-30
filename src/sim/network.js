@@ -20,7 +20,7 @@
 // Positions are in world units; one grid cell is CELL units.
 
 import { GW, GH, CELL, WORLD_W, WORLD_H, SIM_DT_MIN, ENV_EVERY_TICKS } from '../config.js';
-import { AIR, ROCK, SOIL, FC } from '../soilTypes.js';
+import { AIR, ROCK, WOOD, SOIL, FC } from '../soilTypes.js';
 import { soilTemp } from './environment.js';
 import { startFruiting, stepFruits, fruitSnapshot } from './fruiting.js';
 
@@ -52,6 +52,7 @@ const ABSORB = 0.02;         // per node, scaled by nutrient^1.5 and wetness
 const ABSORB_YIELD = 6;      // biomass per unit of soil nutrient
 const FOOD_RATE = 0.0035;    // food stock digested per node in food
 const FOOD_YIELD = 6;
+const WOOD_RATE = 0.35;      // wood is digested at this share of the rate for leaves
 const FULL_DIGEST = 0.1;     // digestion rate while the store is full (surplus respired)
 const VOL_BASE = 0.05;       // reserves a node holds when full, plus...
 const VOL_FOOD = 1.0;        // a node in food it's colonized also keeps this much in store (the colony's food base)
@@ -94,6 +95,8 @@ const ADRIFT_EDGES = 12;     // a piece smaller than this, on no food, runs down
 const ADRIFT_COLONY = 2000;  // ...while the colony's main piece has at least this many cords
 const SPROUT_FULL = 0.8;     // a node this full can put out a new tip...
 const SPROUT_CHANCE = 0.01;  // ...with this chance per slow step
+const TOPSOIL_ROWS = 6;      // rows below the soil line a tip roams freely
+const DEPTH_COST = 0.08;     // how much each row deeper than that counts against a direction
 const SCOUT_SCENT = 0.6;      // food scent above which a hungry piece's tip keeps growing (close to food)
 const HUNGRY_BRANCH = 0.2;
 const HUNGRY_THIN = 4;
@@ -433,7 +436,9 @@ function feed(net) {
     const wet = Math.min(1, m[c] / Math.max(0.2, FC[w.type[c]]));
     const fid = food[c];
     if (fid !== -1 && stock[c] > 0) {
-      const take = Math.min(stock[c], FOOD_RATE * SLOW_H * wet * (full ? FULL_DIGEST : 1));
+      // (Wood is tough: it's digested more slowly than leaves, and lasts.)
+      const tough = w.type[c] === WOOD ? WOOD_RATE : 1;
+      const take = Math.min(stock[c], FOOD_RATE * SLOW_H * wet * tough * (full ? FULL_DIGEST : 1));
       stock[c] -= take;
       w.foods[fid].stock -= take;
       // Into the node, then into its food-base store.
@@ -1049,7 +1054,9 @@ function senseScore(net, x, y) {
   s += 0.8 * Math.min(1, rel);
   s -= 1.1 * SOIL[t].resist;
   s -= 0.35 * Math.min(6, net.density[c]);
-  s -= 0.012 * Math.max(0, y / CELL - 40);
+  // Sulphur tuft lives in wood, leaf litter and the top of the soil: below
+  // the topsoil, every cell deeper counts against a direction.
+  s -= DEPTH_COST * Math.max(0, (c / GW | 0) - w.ground[c % GW] - TOPSOIL_ROWS);
   // The very skin of the soil, right under open air, dries and gets light:
   // tips steer a little below it instead of riding along the surface.
   if (c >= GW && w.type[c - GW] === AIR) s -= 1.4;

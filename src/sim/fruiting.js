@@ -10,14 +10,14 @@
 // fails before it's half built, the pin aborts and withers.
 
 import { GW, GH, CELL } from '../config.js';
-import { AIR, FC } from '../soilTypes.js';
+import { AIR, FC, WOOD } from '../soilTypes.js';
 import { yearDay } from '../season.js';
 import { soilTemp } from './environment.js';
 
 const SEASON = [170, 268];   // year days when it can fruit (late summer to the end of autumn)
 const TEMP = [5, 17];        // °C near the surface
 const WET = 0.5;             // moisture (relative to the soil's normal) needed at the base
-const FULL = 0.6;            // how full of reserves the food base must be
+const FULL = 0.5;            // how full of reserves the food base must be
 const COST = 24;             // biomass to build a cluster
 export const FRUIT_PULL = 0.25; // how hard a growing cluster draws on its node, per hour
 const MAX_LIVE = 6;
@@ -29,7 +29,7 @@ const COLLAPSE_H = 4 * 24;   // collapsing and rotting
 const ABORT_H = 3 * 24;      // a failed pin withering away
 const STALL_H = 72;          // no supply this long, before half built: abort
 const BASE_STOCK = 0.3;      // food left in the base's cell (so it isn't about to crumble)
-const RESERVE_NEEDED = 10 * COST; // a struggling colony doesn't fruit
+const RESERVE_NEEDED = 6 * COST;  // a struggling colony doesn't fruit
 const ROT_BACK = 0.5;        // share of what it cost that returns to the soil
 
 // Top of the ground (or of food heaped on it) in a column, in cells.
@@ -59,7 +59,8 @@ export function startFruiting(net, rng, minute) {
     if (full < bestF) continue;
     const gx = Math.floor(net.nx[i] / CELL), gy = Math.floor(net.ny[i] / CELL);
     const c = gy * GW + gx;
-    if (w.food[c] === -1 || w.cellStock[c] <= BASE_STOCK) continue;
+    // Sulphur tuft fruits from wood (the first log, buried branches, windfall).
+    if (w.food[c] === -1 || w.type[c] !== WOOD || w.cellStock[c] <= BASE_STOCK) continue;
     if (gy - surfaceRow(w, gx) > NEAR_SURFACE) continue;
     if (w.moisture[c] / Math.max(0.2, FC[w.type[c]]) < WET) continue;
     if ((net.pools[net.nComp[i]] || 0) < RESERVE_NEEDED) continue;
