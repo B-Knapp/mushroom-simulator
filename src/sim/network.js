@@ -95,6 +95,7 @@ const ADRIFT_EDGES = 12;     // a piece smaller than this, on no food, runs down
 const ADRIFT_COLONY = 2000;  // ...while the colony's main piece has at least this many cords
 const SPROUT_FULL = 0.8;     // a node this full can put out a new tip...
 const SPROUT_CHANCE = 0.01;  // ...with this chance per slow step
+const WATER_K = 0.02;        // water a cord carries per hour, per unit thickness squared over length, per unit wetness difference
 const TOPSOIL_ROWS = 6;      // rows below the soil line a tip roams freely
 const DEPTH_COST = 0.08;     // how much each row deeper than that counts against a direction
 const SCOUT_SCENT = 0.6;      // food scent above which a hungry piece's tip keeps growing (close to food)
@@ -341,6 +342,7 @@ export function hourlyNetwork(net, rng, minute) {
   release(net);
   upkeepAndAdapt(net, minute);
   if (net.slowSteps % TRANSPORT_EVERY === 0) transport(net);
+  moveWater(net);
   sprout(net, rng, minute);
   startFruiting(net, rng, minute);
   stepFruits(net, SLOW_H);
@@ -453,6 +455,35 @@ function feed(net) {
       S[i] = Math.min(V[i], S[i] + take * ABSORB_YIELD);
     }
   }
+}
+
+// Water: cords carry water too, from wet ground to dry (as real cords do,
+// keeping their tips and the wood they're rotting moist through a dry
+// spell). Along each cord, water moves from the end whose soil is wetter
+// (relative to what that soil holds when moist) toward the drier, faster
+// through thicker, shorter cords. Each cord moves at most a share of
+// what would even the two out, so nothing overshoots.
+function moveWater(net) {
+  const w = net.world, m = w.moisture, { ea, eb, eD, eLen } = net;
+  const touched = net.env && net.env.rowTouched;
+  let moved = 0;
+  for (let e = 0; e < net.edgeCount; e++) {
+    if (ea[e] < 0) continue;
+    const ca = cellAt(net.nx[ea[e]], net.ny[ea[e]]), cb = cellAt(net.nx[eb[e]], net.ny[eb[e]]);
+    if (ca < 0 || cb < 0 || ca === cb || w.gone[ca] || w.gone[cb]) continue;
+    const fa = FC[w.type[ca]], fb = FC[w.type[cb]];
+    if (!(fa > 0) || !(fb > 0)) continue;
+    const d = m[ca] / fa - m[cb] / fb;
+    if (d > -0.02 && d < 0.02) continue;
+    const even = d / (1 / fa + 1 / fb);
+    let q = WATER_K * eD[e] * eD[e] / Math.max(SEG, eLen[e]) * d * SLOW_H;
+    const cap = 0.3 * Math.abs(even);
+    if (q > cap) q = cap; else if (q < -cap) q = -cap;
+    m[ca] -= q; m[cb] += q;
+    moved += Math.abs(q);
+    if (touched) { touched[(ca / GW) | 0] = 1; touched[(cb / GW) | 0] = 1; }
+  }
+  net.waterMoved = moved;
 }
 
 // Food-base stores let out what the node has room for (all of it, if the

@@ -93,6 +93,35 @@ export function createEnvironment(world) {
   };
 }
 
+// When cells change what they are (a branch falls where there was air,
+// leaves land where wood rotted away), work out their water and nutrient
+// coefficients again, with their neighbours'.
+export function refreshCells(env, cells) {
+  const { world, fc, perm, wet, kRight, kDown, invFc, cRight, cDown, nRight, nDown } = env;
+  const { type, food } = world;
+  const set = new Set();
+  for (const i of cells) { set.add(i); if (i % GW > 0) set.add(i - 1); if (i >= GW) set.add(i - GW); }
+  for (const i of cells) {
+    fc[i] = FC[type[i]]; perm[i] = PERM[type[i]];
+    wet[i] = type[i] !== AIR && type[i] !== ROCK ? 1 : 0;
+    invFc[i] = wet[i] ? 1 / fc[i] : 0;
+  }
+  for (const i of set) {
+    const x = i % GW, y = (i / GW) | 0;
+    kRight[i] = kDown[i] = cRight[i] = cDown[i] = nRight[i] = nDown[i] = 0;
+    if (!wet[i]) continue;
+    if (x < GW - 1 && wet[i + 1]) kRight[i] = Math.min(perm[i], perm[i + 1]);
+    if (y < GH - 1 && wet[i + GW]) kDown[i] = Math.min(perm[i], perm[i + GW]);
+    if (kRight[i] > 0) cRight[i] = (fc[i] * fc[i + 1]) / (fc[i] + fc[i + 1]) * kRight[i] * WICK;
+    if (kDown[i] > 0) cDown[i] = (fc[i] * fc[i + GW]) / (fc[i] + fc[i + GW]) * kDown[i] * WICK;
+    if (food[i] === -1) {
+      if (kRight[i] > 0 && food[i + 1] === -1) nRight[i] = NUTRIENT_DIFF * (0.3 + kRight[i]);
+      if (kDown[i] > 0 && food[i + GW] === -1) nDown[i] = NUTRIENT_DIFF * (0.3 + kDown[i]);
+    }
+    env.rowTouched[y] = 1;
+  }
+}
+
 export function startRain(env, hours = 8, intensity = 0.5 * S) {
   env.rain = intensity;
   env.rainLeft = hours * 60;
