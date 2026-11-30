@@ -94,6 +94,8 @@ const TIP_WAIT_H = 720;      // how long a stalled tip keeps its cord from dying
 const STARVE_GIVE_UP_H = 240; // a tip its colony is feeding, but that gets nothing through, gives up after this
 const ADRIFT_EDGES = 12;     // a piece smaller than this, on no food, runs down...
 const ADRIFT_COLONY = 2000;  // ...while the colony's main piece has at least this many cords
+const FORAGE_SCENT = 0.85;   // scent of unreached food (about 35 cells away or closer) that sets cords foraging...
+const FORAGE_CHANCE = 0.05;  // ...with this chance per slow step for a node that smells it
 const SPROUT_FULL = 0.8;     // a node this full can put out a new tip...
 const SPROUT_CHANCE = 0.01;  // ...with this chance per slow step
 const WATER_K = 0.02;        // water a cord carries per hour, per unit thickness squared over length, per unit wetness difference
@@ -843,6 +845,44 @@ function sprout(net, rng, minute) {
     planSegment(net, t, x, y, rng);
     active++;
   }
+  forage(net, rng, minute, active);
+}
+
+// Foraging: fresh food close by that no colony has reached (a branch that
+// has just come down, a new drift of leaves) makes the cords nearest it put
+// out new tips toward it, as real cord systems do. A node smelling it
+// strongly enough may sprout one, if its colony isn't going hungry, and not
+// where a growing tip is already on its way.
+function forage(net, rng, minute, active) {
+  if (active >= MAX_TIPS) return;
+  const w = net.world;
+  const busy = new Set();
+  const blk = (x, y) => ((y / (SC * CELL)) | 0) * SW + ((x / (SC * CELL)) | 0);
+  for (const t of net.tips) {
+    if (t.dead) continue;
+    const b = blk(net.nx[t.node], net.ny[t.node]);
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) busy.add(b + dy * SW + dx);
+  }
+  for (let i = 0; i < net.nodeCount && active < MAX_TIPS; i++) {
+    if (!net.nAlive[i] || net.nDeg[i] > 3) continue;
+    const k = net.nComp[i];
+    if ((net.adrift && net.adrift[k]) || (net.pools[k] || 0) < (net.upkeep[k] || 0) * FLOOR_STEPS) continue;
+    const x = net.nx[i], y = net.ny[i];
+    if (scentAt(net, x, y) < FORAGE_SCENT) continue;
+    const b = blk(x, y);
+    if (busy.has(b)) continue;
+    const c = cellAt(x, y);
+    if (c < 0 || (w.food[c] !== -1 && w.cellStock[c] > 0) || net.density[c] >= CROWD_LIMIT) continue;
+    if (growthFactor(w, c, y, minute) < 0.2 || rng() > FORAGE_CHANCE) continue;
+    const t = addTip(net, i, rng() * Math.PI * 2);
+    const give = Math.min(TIP_BUF, Math.max(0, net.nS[i] + net.nB[i]));
+    const fromB = Math.min(net.nB[i], give);
+    net.nB[i] -= fromB; net.nS[i] -= give - fromB; t.buf = give;
+    chooseDirection(net, t, x, y, rng);
+    planSegment(net, t, x, y, rng);
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) busy.add(b + dy * SW + dx);
+    active++;
+  }
 }
 
 // --- Food scent ---------------------------------------------------------------------
@@ -856,7 +896,9 @@ function computeScent(net) {
   for (const f of w.foods) {
     if (f.stock <= 0) continue;
     for (const i of f.cells) {
-      if (w.cellStock[i] <= 0.02) continue;
+      // Only food no colony has reached yet: what's already colonized is
+      // being eaten where it is and draws nothing new.
+      if (w.cellStock[i] <= 0.02 || net.density[i] > 0) continue;
       const x = ((i % GW) / SC) | 0, y = (((i / GW) | 0) / SC) | 0;
       d[y * SW + x] = 0;
     }
