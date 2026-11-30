@@ -1,8 +1,8 @@
 // Fruiting: mushrooms.
 //
-// The species is modelled on sulphur tuft (Hypholoma fasciculare), a
-// cord-forming wood decomposer that fruits in clusters on the wood and
-// leaf litter it has colonized, in autumn after rain. A cluster starts as
+// When, where and how each species fruits comes from its settings in
+// species.js (sulphur tuft: clusters on wood; clouded agaric: single caps
+// from the leaf litter), in autumn after rain. A cluster starts as
 // a pin where a well-stocked food base meets the surface; the colony then
 // pays for it, drawing reserves to that node through the network like a
 // large, hungry tip. Fully paid for, it opens, sheds spores for a few days,
@@ -14,12 +14,11 @@ import { AIR, FC, WOOD } from '../soilTypes.js';
 import { yearDay } from '../season.js';
 import { soilTemp } from './environment.js';
 import { seedColony } from './network.js';
+import { SPECIES, foodKind } from './species.js';
 
-const SEASON = [170, 268];   // year days when it can fruit (late summer to the end of autumn)
-const TEMP = [5, 17];        // °C near the surface
 const WET = 0.5;             // moisture (relative to the soil's normal) needed at the base
 const FULL = 0.5;            // how full of reserves the food base must be
-const COST = 24;             // biomass to build a cluster
+const COST = 24;             // biomass to build a cluster (scaled per species by fruit.cost)
 export const FRUIT_PULL = 0.25; // how hard a growing cluster draws on its node, per hour
 const MAX_LIVE = 6;
 const SPACING = 30;          // cells between clusters
@@ -43,25 +42,31 @@ function surfaceRow(w, gx) {
 }
 
 // Now and then a well-stocked food base near the surface puts up a pin.
+// Whether a cell is the kind of food a species fruits from, still there.
+function fruitsOn(sp, w, c) {
+  return w.cellStock[c] > BASE_STOCK && !w.gone[c] && foodKind(w, c) === SPECIES[sp].fruit.on;
+}
+
 export function startFruiting(net, rng, minute) {
   const yd = yearDay(minute);
-  if (yd < SEASON[0] || yd > SEASON[1]) return;
   const T = soilTemp(minute, 0);
-  if (T < TEMP[0] || T > TEMP[1]) return;
+  const ready = SPECIES.map((S) => yd >= S.fruit.season[0] && yd <= S.fruit.season[1] && T >= S.fruit.temp[0] && T <= S.fruit.temp[1]);
+  if (!ready.some(Boolean)) return;
   const live = net.fruits.filter((f) => f.phase !== 'gone');
   if (live.length >= MAX_LIVE || rng() > TRY_CHANCE) return;
   const w = net.world;
   let best = -1, bestF = FULL;
   for (let i = 0; i < net.nodeCount; i++) {
-    if (!net.nAlive[i]) continue;
+    if (!net.nAlive[i] || !ready[net.nSp[i]]) continue;
     const v = net.nV[i] + net.nBcap[i];
     if (!(v > 0)) continue;
     const full = (net.nS[i] + net.nB[i]) / v;
     if (full < bestF) continue;
     const gx = Math.floor(net.nx[i] / CELL), gy = Math.floor(net.ny[i] / CELL);
     const c = gy * GW + gx;
-    // Sulphur tuft fruits from wood (the first log, buried branches, windfall).
-    if (w.food[c] === -1 || w.type[c] !== WOOD || w.cellStock[c] <= BASE_STOCK) continue;
+    // Each species fruits from its own food: sulphur tuft from wood, the
+    // clouded agaric from the leaf litter.
+    if (!fruitsOn(net.nSp[i], w, c)) continue;
     if (gy - surfaceRow(w, gx) > NEAR_SURFACE) continue;
     if (w.moisture[c] / Math.max(0.2, FC[w.type[c]]) < WET) continue;
     if ((net.pools[net.nComp[i]] || 0) < RESERVE_NEEDED) continue;
@@ -70,17 +75,19 @@ export function startFruiting(net, rng, minute) {
   }
   if (best < 0) return;
   const gx = Math.floor(net.nx[best] / CELL);
+  const sp = net.nSp[best];
+  const cost = COST * (SPECIES[sp].fruit.cost || 1);
   net.fruits.push({
-    id: net.nextFruitId++, node: best, gx,
+    id: net.nextFruitId++, node: best, gx, sp,
     x: net.nx[best], y: surfaceRow(w, gx) * CELL,
-    phase: 'grow', stock: 0, cost: COST, h: 0, stallH: 0, pull: FRUIT_PULL,
+    phase: 'grow', stock: 0, cost, h: 0, stallH: 0, pull: FRUIT_PULL,
     seed: Math.floor(rng() * 1e9),
   });
 }
 
 // Spores. While a cluster sheds (its mature days), now and then a puff of
 // spores is carried off on the wind: most of the way a short hop, now and
-// then far. Where it lands decides everything. On fresh wood that no
+// then far. Where it lands decides everything. On fresh food of its kind (wood or litter) that no
 // colony has claimed, it may take and start a colony of its own; anywhere
 // else (soil, leaves, wood already taken) it comes to nothing, as nearly
 // all spores do. Each puff is reported for the renderer to show.
@@ -101,7 +108,7 @@ function sporePuff(net, f, rng, minute) {
   if (tx < 1 || tx >= GW - 1) { ev.tx = Math.max(0, Math.min(GW - 1, tx)) * CELL; ev.ty = f.y - 200; return; }
   ev.ty = surfaceRow(w, tx) * CELL;
   // The puff's spores settle over a stretch either side: the first bit of
-  // free wood among them (nearest the middle) is where one may take.
+  // free food of its kind among them (nearest the middle) is where one may take.
   for (let k = 0; k <= SPREAD; k++) {
     for (const x of k ? [tx - k, tx + k] : [tx]) {
       if (x < 1 || x >= GW - 1) continue;
@@ -111,13 +118,13 @@ function sporePuff(net, f, rng, minute) {
       let wy = -1;
       for (let y = top; y < Math.min(GH, top + WASH_ROWS); y++) {
         const c = y * GW + x;
-        if (w.type[c] === WOOD && w.food[c] !== -1 && w.cellStock[c] > BASE_STOCK && !w.gone[c]) { wy = y; break; }
+        if (fruitsOn(f.sp, w, c)) { wy = y; break; }
       }
       if (wy < 0) continue;
       if (nearestNode(net, x * CELL + CELL / 2, wy * CELL + CELL / 2, CLAIM_RADIUS * CELL) >= 0) continue;
       if (rng() > TAKE_CHANCE) return;
       ev.ok = true; ev.tx = x * CELL + CELL / 2; ev.ty = top * CELL;
-      ev.gen = seedColony(net, ev.tx, wy * CELL + CELL / 2, rng, minute);
+      ev.gen = seedColony(net, ev.tx, wy * CELL + CELL / 2, rng, minute, f.sp);
       return;
     }
   }
@@ -183,7 +190,7 @@ function rot(w, f, amount) {
 // For the renderer: where each cluster is and how far along.
 export function fruitSnapshot(net) {
   return net.fruits.map((f) => ({
-    id: f.id, x: f.x, y: f.y, seed: f.seed, phase: f.phase,
+    id: f.id, sp: f.sp, x: f.x, y: f.y, seed: f.seed, phase: f.phase,
     p: Math.min(1, f.stock / f.cost),
     t: f.phase === 'mature' ? f.h / MATURE_H : f.phase === 'collapse' ? f.h / COLLAPSE_H : f.phase === 'abort' ? f.h / ABORT_H : 0,
   }));

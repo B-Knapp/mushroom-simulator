@@ -21,6 +21,7 @@
 
 import { CELL, GW } from '../config.js';
 import { WOOD } from '../soilTypes.js';
+import { SPECIES } from '../sim/species.js';
 
 const SEG = 6;
 const TIP_STRIDE = 10; // x, y, angle, progress, rate, idle, id, segment start, node, segment length
@@ -63,7 +64,11 @@ const WAVE_LAG = 0.15;
 // its cached self; opaque strokes cover it exactly instead of adding up and
 // flashing brighter.
 const SOIL_TONE = [58, 41, 31];
-const CREAM = [236, 226, 206];
+// Each species' own cord colour (species.js); a cord's style key carries
+// SPK * its species on top of the rest.
+const CORD = SPECIES.map((S) => S.look.cord);
+const MAT = SPECIES.map((S) => S.look.mat || null);
+const SPK = 4000;
 // Resource view: cords by how full of reserves they are.
 const RES_EMPTY = [150, 152, 160], RES_FULL = [255, 205, 85];
 // How faded the cord under a starving tip is drawn (0..1, as withering).
@@ -93,7 +98,7 @@ export class NetworkView {
     this.segs = null;
     this.edgeCount = 0;
     this.tips = null;
-    this.spore = null;
+    this.planted = [];
     this.cacheKey = '';
     this.cacheCam = null;
     this.cacheSimT = -Infinity;
@@ -212,7 +217,12 @@ export class NetworkView {
     this.owner = snap.edgeOwner;
     this.snapMinute = snap.minute;
     this.tips = snap.tips;
-    this.spore = snap.spore;
+    this.planted = snap.planted || [];
+    // Species of each cord (by the node it starts from), as a key offset.
+    const NS = snap.nodeSp, spk = new Uint16Array(n);
+    if (NS) for (let e = 0; e < n; e++) spk[e] = SPK * NS[a[e]];
+    this.spk = spk;
+    this.nodeSp = NS;
     this.dirty = true;
   }
 
@@ -412,14 +422,16 @@ export class NetworkView {
   keyOf(e) {
     // Resource view: thickness and how full of reserves the cord is.
     if (this.resMode) return lvOf(this.disp[e]) + WSTEP * (this.fullBin ? this.fullBin[e] : 0);
-    const k = lvOf(this.disp[e]) + WSTEP * Math.round(this.dispW[e] * WSTEPS);
+    const k = lvOf(this.disp[e]) + WSTEP * Math.round(this.dispW[e] * WSTEPS) + (this.spk ? this.spk[e] : 0);
     return this.woodNode && this.woodNode[this.ea[e]] ? WOODK + k : k;
   }
 
   strokeKey(c, key, path, z, glowView) {
+    const sp = Math.floor(key / SPK);
+    key %= SPK;
     const wood = key >= WOODK, k = wood ? key - WOODK : key;
     const lv = k % WSTEP, wf = Math.floor(k / WSTEP) / WSTEPS;
-    const w = Math.max(LW[lv] * 0.85, (0.3 + 0.0045 * lv) / z);
+    const w = Math.max(LW[lv] * 0.85, (0.3 + 0.0045 * lv) / z, MAT[sp] ? MAT[sp].width : 0);
     if (glowView) {
       // Resource view: grey where empty, warm gold where full (wf here is
       // fullness).
@@ -429,9 +441,11 @@ export class NetworkView {
       c.stroke(path);
       return;
     }
-    // Failing cords go a duller grey and fainter.
-    const a = LA[lv] * (wood ? 0.35 : 0.9) * (1 - 0.35 * wf);
-    const col = CREAM.map((v, i) => v + (GREY[i] - v) * wf);
+    // Failing cords go a duller grey and fainter. A species that grows as
+    // a felted mat shows even its thinnest strands.
+    const mat = MAT[sp];
+    const a = Math.max(LA[lv], mat ? mat.alpha : 0) * (wood ? 0.35 : 0.9) * (1 - 0.35 * wf);
+    const col = (CORD[sp] || CORD[0]).map((v, i) => v + (GREY[i] - v) * wf);
     c.strokeStyle = mixed(col, a);
     c.lineWidth = w;
     c.stroke(path);
@@ -557,7 +571,7 @@ export class NetworkView {
       out[k + 8] = ang; out[k + 9] = 1;
       // Drawn at the thickness the finished cord will have: a new cord
       // starts a little thinner than the one it grows from.
-      out[k + 11] = lvOf(p >= 0 ? Math.max(0.55, this.D[p] * 0.85) : 0.55);
+      out[k + 11] = lvOf(p >= 0 ? Math.max(0.55, this.D[p] * 0.85) : 0.55) + (this.nodeSp && node < this.nodeSp.length ? SPK * this.nodeSp[node] : 0);
     }
     this.placed = out;
     this.stemLen = cur;
@@ -764,20 +778,22 @@ export class NetworkView {
 
   // --- Spore -----------------------------------------------------------------
 
-  // The spore, pulsing gently until it germinates.
+  // Planted spores, pulsing gently in their species' colour until they
+  // germinate.
   drawSpore(ctx, z, now) {
-    const s = this.spore;
-    if (!s || s.germinated) return;
     const pulse = (Math.sin(now / 400) + 1) / 2;
-    ctx.fillStyle = 'rgba(255,248,230,0.95)';
-    ctx.beginPath();
-    ctx.arc(s.x, s.y, Math.max(1.6, 2.5 / z), 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = `rgba(255,248,230,${0.25 + 0.5 * pulse})`;
-    ctx.lineWidth = Math.max(0.8, 1.2 / z);
-    ctx.beginPath();
-    ctx.arc(s.x, s.y, Math.max(6, 9 / z) * (1 + pulse * 0.4), 0, Math.PI * 2);
-    ctx.stroke();
+    for (const s of this.planted) {
+      const c = (CORD[s.sp] || CORD[0]).join(',');
+      ctx.fillStyle = `rgba(${c},0.95)`;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, Math.max(1.6, 2.5 / z), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(${c},${0.25 + 0.5 * pulse})`;
+      ctx.lineWidth = Math.max(0.8, 1.2 / z);
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, Math.max(6, 9 / z) * (1 + pulse * 0.4), 0, Math.PI * 2);
+      ctx.stroke();
+    }
   }
 }
 

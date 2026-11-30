@@ -217,8 +217,8 @@ onmessage = (e) => {
       break;
     case 'plant':
       if (sim) {
-        const ok = plantSpore(sim.net, msg.x, msg.y, sim.minute);
-        postMessage({ type: 'planted', seed: sim.seed, ok });
+        const ok = plantSpore(sim.net, msg.x, msg.y, sim.minute, msg.sp || 0);
+        postMessage({ type: 'planted', seed: sim.seed, ok, sp: msg.sp || 0 });
         sendNetwork(sim);
       }
       break;

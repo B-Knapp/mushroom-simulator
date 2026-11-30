@@ -23,19 +23,19 @@ import { GW, GH, CELL, WORLD_W, WORLD_H, SIM_DT_MIN, ENV_EVERY_TICKS } from '../
 import { AIR, ROCK, WOOD, SOIL, FC } from '../soilTypes.js';
 import { soilTemp } from './environment.js';
 import { startFruiting, stepFruits, fruitSnapshot } from './fruiting.js';
+import { SPECIES, eatRate, SEEKS } from './species.js';
 
 // --- Growth ------------------------------------------------------------------
 const SEG = 6;               // world units per segment
-const BASE_SPEED = 3.4;      // units per simulated hour in ideal conditions
+// (Growth speed, branching, thickening, depth and diet differ by species:
+// see species.js.)
 const SEG_COST = 0.6;        // biomass per new segment
 const SPORE_SEED = 6;        // what a wind-blown spore brings to a new colony (a planted one: SPORE_RESERVE)
 const SPORE_RESERVE = 70;    // biomass a spore starts with
 const SENSE_DIST = 14;       // how far ahead a tip samples, units
 const TURN_STEPS = [-0.45, -0.22, 0, 0.22, 0.45];
-const BRANCH_BASE = 0.1;     // branch chance per segment in poor soil
 const BRANCH_RICH = 0.5;     // extra branch chance per unit of local nutrient
 const BRANCH_FOOD = 0.2;     // extra branch chance inside food
-const FED_BRANCH = 4;        // up to 5x branching when well fed and well supplied
 const MAX_TIPS = 500;
 const CROWD_LIMIT = 5;       // nodes per cell above which tips won't branch
 const FUSE_RADIUS = 4.5;
@@ -53,7 +53,6 @@ const ABSORB = 0.02;         // per node, scaled by nutrient^1.5 and wetness
 const ABSORB_YIELD = 6;      // biomass per unit of soil nutrient
 const FOOD_RATE = 0.0035;    // food stock digested per node in food
 const FOOD_YIELD = 6;
-const WOOD_RATE = 0.35;      // wood is digested at this share of the rate for leaves
 const FULL_DIGEST = 0.1;     // digestion rate while the store is full (surplus respired)
 const VOL_BASE = 0.05;       // reserves a node holds when full, plus...
 const VOL_FOOD = 1.0;        // a node in food it's colonized also keeps this much in store (the colony's food base)
@@ -78,12 +77,12 @@ const DORMANT_UPKEEP = 0.15;  // share of full upkeep a cord costs while dry or 
 const DORMANT_FLOOR = 0.05;  // least activity a cord keeps in dry or cold soil
 const SPENT_THIN = 6;        // how much faster cords thin in used-up food
 const RECYCLE = 0.2;        // share of a dying cord's biomass recovered
-const D_MAX = 4.0;
-const D_GAIN = 3.4;          // target thickness = D_MIN + D_GAIN * sqrt(flow per hour above Q_IDLE)
+// (Target thickness = D_MIN + the species' dGain * sqrt(flow per hour above
+// Q_IDLE), up to its dMax.)
 const Q_MEMORY_H = 24;       // hours over which a cord's thickness averages its flow
 const Q_IDLE = 0.06;         // flow a cord carries just to keep itself and its neighbours going
 const THICKEN = 0.06;        // per hour, toward a thicker target
-const THIN = 0.006;          // per hour, toward a thinner target (unused cords fade over weeks)
+// (How fast a cord thins toward a thinner target: the species' thin.)
 // Starvation: a piece whose reserves are below FLOOR_STEPS of its own
 // upkeep is hungry. It only grows from what's above that floor, gives up
 // tips stalled for GIVE_UP_H, branches HUNGRY_BRANCH as often, and breaks
@@ -99,8 +98,6 @@ const FORAGE_CHANCE = 0.05;  // ...with this chance per slow step for a node tha
 const SPROUT_FULL = 0.8;     // a node this full can put out a new tip...
 const SPROUT_CHANCE = 0.01;  // ...with this chance per slow step
 const WATER_K = 0.02;        // water a cord carries per hour, per unit thickness squared over length, per unit wetness difference
-const TOPSOIL_ROWS = 6;      // rows below the soil line a tip roams freely
-const DEPTH_COST = 0.08;     // how much each row deeper than that counts against a direction
 const SCOUT_SCENT = 0.6;      // food scent above which a hungry piece's tip keeps growing (close to food)
 const HUNGRY_BRANCH = 0.2;
 const HUNGRY_THIN = 4;
@@ -147,7 +144,7 @@ export function createNetwork(world) {
     // Spatial hash by grid cell.
     head: new Int32Array(GW * GH).fill(-1),
     density: new Uint16Array(GW * GH),
-    scent: new Float32Array(SW * SH),
+    scents: SPECIES.map(() => new Float32Array(SW * SH)), // food scent, per species
     tips: [],
     nextTipId: 1,
     // Reserves per node, the volume each holds when full (from its cords;
@@ -161,6 +158,7 @@ export function createNetwork(world) {
     // Which individual (genotype) each node belongs to: the planted spore's
     // colony is 1, each colony a spore starts gets its own. Rivals don't fuse.
     nGen: new Int32Array(cap),
+    nSp: new Uint8Array(cap),   // species (index into SPECIES)
     nextGen: 2,
     nC: new Float32Array(cap), // fullness after the last transport (warm start)
     pool: 0,         // total reserves, for display
@@ -168,7 +166,8 @@ export function createNetwork(world) {
     upkeep: [0],     // upkeep per slow step, per piece
     pieces: 1,       // pieces with at least one cord
     root: -1,
-    spore: null,
+    planted: [],     // planted spores still waiting to germinate
+    started: false,  // any colony yet
     fusions: 0,
     fruits: [],      // mushroom clusters (see fruiting.js)
     sporeEvents: [], // spore puffs since the last snapshot (for the renderer)
@@ -190,62 +189,54 @@ export function createNetwork(world) {
 
 // --- Planting and germination ------------------------------------------------------
 
-export function plantSpore(net, x, y, minute) {
-  if (net.spore) return false;
+// Planting: a spore of the chosen species, waiting in the soil until it's
+// moist and warm enough to germinate. Any number can be planted, of any
+// species; each becomes a colony of its own.
+export function plantSpore(net, x, y, minute, sp = 0) {
   const c = cellAt(x, y);
   if (c < 0) return false;
   const t = net.world.type[c];
   if (t === AIR || t === ROCK) return false;
-  net.spore = { x, y, germinated: false, wetHours: 0, planted: minute };
+  net.planted.push({ x, y, sp, wetHours: 0, planted: minute });
   net.version++;
   return true;
 }
 
-// How many individual colonies are alive.
-function countColonies(net) {
-  const seen = new Set();
-  for (let i = 0; i < net.nodeCount; i++) if (net.nAlive[i]) seen.add(net.nGen[i]);
-  return seen.size;
+// A planted spore that germinates starts a colony with what a planted
+// spore carries (SPORE_RESERVE).
+function germinate(net, s, rng, minute) {
+  net.minute = minute;
+  const root = newColony(net, s.x, s.y, s.sp, SPORE_RESERVE, 4, rng, minute);
+  if (net.root < 0) net.root = root;
+  net.started = true;
+  computeScent(net);
 }
 
-// A spore that landed on fresh wood starts a colony of its own: a new
-// individual, with the little a spore carries to start on.
-export function seedColony(net, x, y, rng, minute) {
+function newColony(net, x, y, sp, reserve, tips, rng, minute) {
   const gen = net.nextGen++;
   const root = addNode(net, x, y, 0, 0, minute);
-  net.nGen[root] = gen;
-  net.nS[root] = SPORE_SEED; net.nX[root] = SPORE_SEED;
+  net.nGen[root] = gen; net.nSp[root] = sp;
+  net.nS[root] = reserve; net.nX[root] = reserve;
   const a0 = rng() * Math.PI * 2;
-  for (let k = 0; k < 3; k++) {
-    const t = addTip(net, root, a0 + (k / 3) * Math.PI * 2 + rng.range(-0.3, 0.3));
+  for (let k = 0; k < tips; k++) {
+    const t = addTip(net, root, a0 + (k / tips) * Math.PI * 2 + rng.range(-0.3, 0.3));
     planSegment(net, t, x, y, rng);
   }
   net.version++;
-  return gen;
+  return root;
 }
 
-function germinate(net, rng, minute) {
-  const s = net.spore;
-  s.germinated = true;
-  net.minute = minute;
-  const root = addNode(net, s.x, s.y, 0, 0, minute);
-  net.root = root;
-  net.nS[root] = SPORE_RESERVE;
-  net.nX[root] = SPORE_RESERVE;
-  net.pools = [SPORE_RESERVE];
-  net.pool = SPORE_RESERVE;
-  const n = 4;
-  const a0 = rng() * Math.PI * 2;
-  for (let k = 0; k < n; k++) addTip(net, root, a0 + (k / n) * Math.PI * 2 + rng.range(-0.3, 0.3));
-  computeScent(net);
-  net.version++;
+// A spore that landed on fresh food its species eats starts a colony of
+// its own: a new individual, with the little a spore carries to start on.
+export function seedColony(net, x, y, rng, minute, sp = 0) {
+  const root = newColony(net, x, y, sp, SPORE_SEED, 3, rng, minute);
+  return net.nGen[root];
 }
 
 // --- Per tick: growth ------------------------------------------------------------------
 
 export function stepNetwork(net, rng, minute) {
-  const s = net.spore;
-  if (!s || !s.germinated) return;
+  if (!net.started) return;
   const dtH = SIM_DT_MIN / 60;
   const w = net.world;
   net.minute = minute;
@@ -268,7 +259,7 @@ export function stepNetwork(net, rng, minute) {
     // hungry colony has stopped feeding, slows and stalls.
     const supply = Math.min(1, tip.buf / SEG_COST);
     tip.starved = supply < 0.1;
-    tip.rate = tip.dormant || tip.starved ? 0 : BASE_SPEED * f * supply; // units/hour
+    tip.rate = tip.dormant || tip.starved ? 0 : SPECIES[tip.sp].speed * f * supply; // units/hour
     // How long it's been stalled, so brief stalls don't make it flicker.
     tip.idleH = tip.rate === 0 ? (tip.idleH || 0) + dtH : 0;
     // A hungry piece gives up tips that have been stalled for days; their
@@ -317,6 +308,7 @@ export function stepNetwork(net, rng, minute) {
     const nd = addNode(net, px, py, tip.id, tip.segs, minute);
     net.nComp[nd] = net.nComp[tip.node];
     net.nGen[nd] = net.nGen[tip.node];
+    net.nSp[nd] = net.nSp[tip.node];
     const ne = addEdge(net, tip.node, nd, segLen, minute);
     net.nIn[nd] = ne;
     setEdgeTiming(net, ne, t0, t1, tip.id);
@@ -334,9 +326,10 @@ export function stepNetwork(net, rng, minute) {
     if (active < MAX_TIPS && pc >= 0 && net.density[pc] < CROWD_LIMIT && tip.segs - tip.lastBranch > 2) {
       const inFood = w.food[pc] !== -1 && w.cellStock[pc] > 0;
       const pc2 = net.nComp[nd];
-      const fed = 1 + FED_BRANCH * Math.min(1, Math.max(0, tip.buf) / TIP_BUF);
+      const SPc = SPECIES[tip.sp];
+      const fed = 1 + SPc.fedBranch * Math.min(1, Math.max(0, tip.buf) / TIP_BUF);
       const hungryHere = (net.pools[pc2] || 0) < (net.upkeep[pc2] || 0) * FLOOR_STEPS;
-      const p = (BRANCH_BASE + BRANCH_RICH * w.nutrient[pc] + (inFood ? BRANCH_FOOD : 0)) * fed * (hungryHere ? HUNGRY_BRANCH : 1);
+      const p = (SPc.branch + BRANCH_RICH * w.nutrient[pc] + (inFood ? BRANCH_FOOD : 0)) * fed * (hungryHere ? HUNGRY_BRANCH : 1);
       if (rng() < p) {
         const side = rng() < 0.5 ? -1 : 1;
         const bt = addTip(net, nd, tip.ang + side * rng.range(0.5, 1.1));
@@ -355,17 +348,18 @@ export function stepNetwork(net, rng, minute) {
 // --- Slow step: germination, feeding, transport, upkeep, adaptation ----------------------------
 
 export function hourlyNetwork(net, rng, minute) {
-  const s = net.spore;
-  if (!s) return;
   const w = net.world;
-
-  if (!s.germinated) {
-    const c = cellAt(s.x, s.y);
-    const rel = w.moisture[c] / Math.max(0.2, FC[w.type[c]]);
-    if (rel > 0.45 && soilTemp(minute, 0) > 4) s.wetHours += SLOW_H;
-    if (s.wetHours >= 4) germinate(net, rng, minute);
-    return;
+  // Planted spores germinate once they've been moist and warm for a few hours.
+  if (net.planted.length) {
+    for (const s of net.planted) {
+      const c = cellAt(s.x, s.y);
+      const rel = w.moisture[c] / Math.max(0.2, FC[w.type[c]]);
+      if (rel > 0.45 && soilTemp(minute, 0) > 4) s.wetHours += SLOW_H;
+      if (s.wetHours >= 4) { germinate(net, s, rng, minute); s.done = true; }
+    }
+    net.planted = net.planted.filter((s) => !s.done);
   }
+  if (!net.started) return;
   net.hours += SLOW_H;
 
   findPieces(net);
@@ -478,7 +472,8 @@ function feed(net) {
     const fid = food[c];
     if (fid !== -1 && stock[c] > 0) {
       // (Wood is tough: it's digested more slowly than leaves, and lasts.)
-      const tough = w.type[c] === WOOD ? WOOD_RATE : 1;
+      const tough = eatRate(net.nSp[i], w, c);
+      if (!(tough > 0)) continue;
       const take = Math.min(stock[c], FOOD_RATE * SLOW_H * wet * tough * (full ? FULL_DIGEST : 1));
       stock[c] -= take;
       w.foods[fid].stock -= take;
@@ -597,7 +592,7 @@ function transport(net) {
     if (t.dead || !nAlive[t.node]) continue;
     const k = net.nComp[t.node];
     const hungry = (net.pools[k] || 0) < floorOf(k);
-    t.unfed = net.adrift[k] || (hungry && scentAt(net, net.nx[t.node], net.ny[t.node]) <= SCOUT_SCENT);
+    t.unfed = net.adrift[k] || (hungry && scentAt(net, net.nx[t.node], net.ny[t.node], t.sp) <= SCOUT_SCENT);
     t.pull = t.unfed ? 0 : TIP_DRAW * Math.min(1, Math.max(0, 1 - t.buf / TIP_BUF));
     gt[t.node] += t.pull;
   }
@@ -780,13 +775,14 @@ function upkeepAndAdapt(net, minute) {
   for (let e = 0; e < net.edgeCount; e++) {
     if (ea[e] < 0) continue;
     // Thickness follows use.
-    const target = Math.min(D_MAX, D_MIN + D_GAIN * Math.sqrt(Math.max(0, Math.abs(net.eU[e]) - Q_IDLE)));
+    const SPe = SPECIES[net.nSp[ea[e]]];
+    const target = Math.min(SPe.dMax, D_MIN + SPe.dGain * Math.sqrt(Math.max(0, Math.abs(net.eU[e]) - Q_IDLE)));
     // Hyphae in food that's used up are broken down quickly.
     const cm = cellAt((net.nx[ea[e]] + net.nx[eb[e]]) / 2, (net.ny[ea[e]] + net.ny[eb[e]]) / 2);
     const spent = cm >= 0 && w.food[cm] !== -1 && w.cellStock[cm] <= 0.02;
     const pk = net.nComp[ea[e]];
     const idleHungry = hungryPiece[pk] && (Math.abs(eQ[e]) < 0.02 || (net.adrift && net.adrift[pk]));
-    const thin = THIN * (spent ? SPENT_THIN : 1) * (idleHungry ? HUNGRY_THIN : 1) * (spent ? 1 : act[e]);
+    const thin = SPe.thin * (spent ? SPENT_THIN : 1) * (idleHungry ? HUNGRY_THIN : 1) * (spent ? 1 : act[e]);
     eD[e] += (target - eD[e]) * Math.min(1, (target > eD[e] ? THICKEN : thin) * SLOW_H);
     if (starving[ea[e]] || starving[eb[e]]) eD[e] *= 1 - 0.02 * SLOW_H;
     // Unused, thin, old cords die back from their free ends: one cord per
@@ -868,7 +864,7 @@ function forage(net, rng, minute, active) {
     const k = net.nComp[i];
     if ((net.adrift && net.adrift[k]) || (net.pools[k] || 0) < (net.upkeep[k] || 0) * FLOOR_STEPS) continue;
     const x = net.nx[i], y = net.ny[i];
-    if (scentAt(net, x, y) < FORAGE_SCENT) continue;
+    if (scentAt(net, x, y, net.nSp[i]) < FORAGE_SCENT) continue;
     const b = blk(x, y);
     if (busy.has(b)) continue;
     const c = cellAt(x, y);
@@ -889,16 +885,22 @@ function forage(net, rng, minute, active) {
 
 // Distance from each coarse cell to the nearest uneaten food, turned into a
 // smell that fades out at SCENT_RANGE. Two-pass chamfer distance transform.
+// Food scent, one field per species: distance from each coarse cell to the
+// nearest food that species eats and that no colony has reached yet (what's
+// already colonized is being eaten where it is and draws nothing new).
 function computeScent(net) {
+  for (let sp = 0; sp < SPECIES.length; sp++) scentFor(net, sp);
+}
+
+function scentFor(net, sp) {
   const w = net.world;
   const INF = 1e9;
   const d = new Float32Array(SW * SH).fill(INF);
   for (const f of w.foods) {
     if (f.stock <= 0) continue;
     for (const i of f.cells) {
-      // Only food no colony has reached yet: what's already colonized is
-      // being eaten where it is and draws nothing new.
       if (w.cellStock[i] <= 0.02 || net.density[i] > 0) continue;
+      if (eatRate(sp, w, i) < SEEKS) continue;
       const x = ((i % GW) / SC) | 0, y = (((i / GW) | 0) / SC) | 0;
       d[y * SW + x] = 0;
     }
@@ -930,14 +932,15 @@ function computeScent(net) {
       d[i] = v;
     }
   }
-  for (let i = 0; i < d.length; i++) net.scent[i] = Math.max(0, 1 - d[i] / SCENT_RANGE);
+  const out = net.scents[sp];
+  for (let i = 0; i < d.length; i++) out[i] = Math.max(0, 1 - d[i] / SCENT_RANGE);
 }
 
-function scentAt(net, x, y) {
+function scentAt(net, x, y, sp = 0) {
   const fx = Math.max(0, Math.min(SW - 1.001, x / (SC * CELL) - 0.5));
   const fy = Math.max(0, Math.min(SH - 1.001, y / (SC * CELL) - 0.5));
   const x0 = fx | 0, y0 = fy | 0, tx = fx - x0, ty = fy - y0;
-  const s = net.scent, i = y0 * SW + x0;
+  const s = net.scents[sp], i = y0 * SW + x0;
   return (s[i] * (1 - tx) + s[i + 1] * tx) * (1 - ty) + (s[i + SW] * (1 - tx) + s[i + SW + 1] * tx) * ty;
 }
 
@@ -978,12 +981,28 @@ export function networkSnapshot(net) {
     fruits: fruitSnapshot(net),
     spores: net.sporeEvents.splice(0),
     nodeY: net.ny.slice(0, net.nodeCount),
+    nodeSp: net.nSp.slice(0, net.nodeCount),
     edgeA, edgeB, edgeD, edgeQ, edgeT0, edgeT1, edgeOwner, edgeId,
     minute: net.minute,
     dying: takeDying(net),
     tips: Float32Array.from(tipsArr),
-    spore: net.spore ? { x: net.spore.x, y: net.spore.y, germinated: net.spore.germinated } : null,
+    planted: net.planted.map((s) => ({ x: s.x, y: s.y, sp: s.sp })),
   };
+}
+
+// How many individual colonies are alive.
+function countColonies(net) {
+  const seen = new Set();
+  for (let i = 0; i < net.nodeCount; i++) if (net.nAlive[i]) seen.add(net.nGen[i]);
+  return seen.size;
+}
+
+// Colonies and cords per species.
+function speciesCounts(net) {
+  const out = SPECIES.map(() => ({ colonies: new Set(), edges: 0 }));
+  for (let i = 0; i < net.nodeCount; i++) if (net.nAlive[i]) out[net.nSp[i]].colonies.add(net.nGen[i]);
+  for (let e = 0; e < net.edgeCount; e++) if (net.ea[e] >= 0) out[net.nSp[net.ea[e]]].edges++;
+  return out.map((o) => ({ colonies: o.colonies.size, edges: o.edges }));
 }
 
 export function networkStats(net) {
@@ -995,7 +1014,9 @@ export function networkStats(net) {
   return {
     nodes: net.nodeCount - net.deadNodes, edges: net.edgeCount - net.deadEdges,
     tips: active, dormant: idle, pool: net.pools.reduce((a, b) => a + b, 0), fusions: net.fusions, pieces: net.pieces, mushrooms: net.fruits.length, colonies: countColonies(net),
-    spore: net.spore ? (net.spore.germinated ? 'germinated' : 'waiting') : 'none',
+    spore: net.started ? 'germinated' : net.planted.length ? 'waiting' : 'none',
+    waiting: net.planted.length,
+    bySpecies: speciesCounts(net),
   };
 }
 
@@ -1152,7 +1173,8 @@ function growthFactor(w, c, y, minute) {
 }
 
 // Desirability of a point ahead of a tip.
-function senseScore(net, x, y) {
+function senseScore(net, x, y, sp = 0) {
+  const SP = SPECIES[sp];
   const w = net.world;
   const c = cellAt(x, y);
   if (c < 0) return -3;
@@ -1160,18 +1182,19 @@ function senseScore(net, x, y) {
   if (t === AIR || t === ROCK || w.gone[c]) return -2.5;
   const rel = w.moisture[c] / Math.max(0.2, FC[t]);
   let s = 3.0 * w.nutrient[c];
-  if (w.food[c] !== -1 && w.cellStock[c] > 0) s += 2.0;
-  s += SCENT_WEIGHT * scentAt(net, x, y);
+  if (w.food[c] !== -1 && w.cellStock[c] > 0 && eatRate(sp, w, c) >= SEEKS) s += 2.0;
+  s += SCENT_WEIGHT * scentAt(net, x, y, sp);
   s += 0.8 * Math.min(1, rel);
   s -= 1.1 * SOIL[t].resist;
   s -= 0.35 * Math.min(6, net.density[c]);
-  // Sulphur tuft lives in wood, leaf litter and the top of the soil: below
-  // the topsoil, every cell deeper counts against a direction.
-  s -= DEPTH_COST * Math.max(0, (c / GW | 0) - w.ground[c % GW] - TOPSOIL_ROWS);
+  // Each species keeps to its own layer: below its depth, every row deeper
+  // counts against a direction.
+  s -= SP.depthCost * Math.max(0, (c / GW | 0) - w.ground[c % GW] - SP.topsoil);
   // The very skin of the soil, right under open air, dries and gets light:
-  // tips steer a little below it instead of riding along the surface.
-  if (c >= GW && w.type[c - GW] === AIR) s -= 1.4;
-  else if (c >= 2 * GW && w.type[c - 2 * GW] === AIR) s -= 0.6;
+  // tips steer a little below it instead of riding along the surface (less
+  // so for a species that lives in the litter).
+  if (c >= GW && w.type[c - GW] === AIR) s -= 1.4 * SP.skin;
+  else if (c >= 2 * GW && w.type[c - 2 * GW] === AIR) s -= 0.6 * SP.skin;
   return s;
 }
 
@@ -1208,7 +1231,7 @@ function chooseDirection(net, tip, x, y, rng) {
     const px = x + Math.cos(a) * SEG, py = y + Math.sin(a) * SEG;
     if (!passable(w, px, py)) continue;
     const sx = x + Math.cos(a) * SENSE_DIST, sy = y + Math.sin(a) * SENSE_DIST;
-    const score = senseScore(net, sx, sy) + Math.cos(d) * 1.2 + rng() * 0.3;
+    const score = senseScore(net, sx, sy, tip.sp) + Math.cos(d) * 1.2 + rng() * 0.3;
     if (score > best) { best = score; bestAng = a; }
   }
   if (best === -Infinity) {
@@ -1326,6 +1349,7 @@ function addTip(net, node, ang) {
     branchSeq: net.nSeq[node],
     node, ang, acc: 0, rate: 0, segStart: net.minute, segs: 0, lastBranch: 0, blocked: 0, lastEdge: -1,
     buf: 0, pull: 0, unfed: false,
+    sp: net.nSp[node],
     dormant: false, starved: false, dead: false,
   });
   return net.tips[net.tips.length - 1];
@@ -1337,7 +1361,7 @@ function addNode(net, x, y, owner, seq, minute) {
   net.nx[i] = x; net.ny[i] = y;
   net.nOwner[i] = owner; net.nSeq[i] = seq; net.nBorn[i] = minute;
   net.nDeg[i] = 0; net.nAlive[i] = 1; net.nIn[i] = -1; net.nFuse[i] = -1; net.nComp[i] = 0;
-  net.nS[i] = 0; net.nX[i] = 0; net.nC[i] = 0; net.nV[i] = VOL_BASE; net.nB[i] = 0; net.nBcap[i] = 0; net.nGen[i] = 1;
+  net.nS[i] = 0; net.nX[i] = 0; net.nC[i] = 0; net.nV[i] = VOL_BASE; net.nB[i] = 0; net.nBcap[i] = 0; net.nGen[i] = 1; net.nSp[i] = 0;
   const c = cellAt(x, y);
   net.next[i] = net.head[c];
   net.head[c] = i;
@@ -1429,7 +1453,7 @@ function compactNodes(net) {
       net.nx[k] = net.nx[i]; net.ny[k] = net.ny[i];
       net.nOwner[k] = net.nOwner[i]; net.nSeq[k] = net.nSeq[i];
       net.nBorn[k] = net.nBorn[i]; net.nDeg[k] = net.nDeg[i]; net.nAlive[k] = 1; net.nIn[k] = net.nIn[i]; net.nFuse[k] = net.nFuse[i]; net.nComp[k] = net.nComp[i];
-      net.nS[k] = net.nS[i]; net.nX[k] = net.nX[i]; net.nC[k] = net.nC[i]; net.nV[k] = net.nV[i]; net.nB[k] = net.nB[i]; net.nBcap[k] = net.nBcap[i]; net.nGen[k] = net.nGen[i];
+      net.nS[k] = net.nS[i]; net.nX[k] = net.nX[i]; net.nC[k] = net.nC[i]; net.nV[k] = net.nV[i]; net.nB[k] = net.nB[i]; net.nBcap[k] = net.nBcap[i]; net.nGen[k] = net.nGen[i]; net.nSp[k] = net.nSp[i];
     }
     k++;
   }
@@ -1458,7 +1482,7 @@ function compactNodes(net) {
 }
 
 function growNodes(net) {
-  for (const key of ['nx', 'ny', 'nOwner', 'nSeq', 'nBorn', 'nDeg', 'nAlive', 'next', 'nIn', 'nFuse', 'nComp', 'nS', 'nX', 'nV', 'nC', 'nB', 'nBcap', 'nGen']) net[key] = grow(net[key]);
+  for (const key of ['nx', 'ny', 'nOwner', 'nSeq', 'nBorn', 'nDeg', 'nAlive', 'next', 'nIn', 'nFuse', 'nComp', 'nS', 'nX', 'nV', 'nC', 'nB', 'nBcap', 'nGen', 'nSp']) net[key] = grow(net[key]);
 }
 
 function growEdges(net) {

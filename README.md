@@ -18,7 +18,8 @@ Then open http://localhost:8000. Add `?seed=1234` to load a specific world.
 
 | Input | Action |
 | --- | --- |
-| Click the soil | Plant a spore (one per world for now) |
+| Plant buttons | Choose which species the next spore is |
+| Click the soil | Plant a spore of that species (as many as you like, any time) |
 | Drag | Pan |
 | Scroll / pinch | Zoom around the cursor |
 | Space | Pause / resume |
@@ -28,7 +29,14 @@ Then open http://localhost:8000. Add `?seed=1234` to load a specific world.
 | V | Flow view (how much each cord carries: blue little, green some, orange most; dashes run downstream) |
 | ` | Toggle the debug overlay |
 
-At 1×, one real second is one simulated hour. A year is 360 days, starting on the first day of spring: summers are warm and dry, winters near freezing, and the soil warms and cools later and less the deeper you go. Most leaves fall in autumn, with a trickle the rest of the year. Cords carry water as well as food, from wet ground toward dry. A few times a year, more in the stormy seasons, a dead branch (now and then a whole trunk) comes down onto the litter as new wood. In late summer and autumn, after rain, well-stocked food bases near the surface fruit: clusters of sulphur tuft mushrooms that the colony pays for from its reserves, which open, shed spores and rot back into the soil. Spores drift off on the wind; the few that come down on wood no colony has claimed may take and start a colony of their own, a rival that won't fuse with yours. Showers come on their own, more often in autumn and winter; the Rain button starts an 8-hour shower whenever you like.
+At 1×, one real second is one simulated hour. A year is 360 days, starting on the first day of spring: summers are warm and dry, winters near freezing, and the soil warms and cools later and less the deeper you go. Most leaves fall in autumn, with a trickle the rest of the year. Cords carry water as well as food, from wet ground toward dry. A few times a year, more in the stormy seasons, a dead branch (now and then a whole trunk) comes down onto the litter as new wood. In late summer and autumn, after rain, well-stocked food bases near the surface fruit: mushrooms that the colony pays for from its reserves, which open, shed spores and rot back into the soil. Spores drift off on the wind; the few that come down on the right food (wood for sulphur tuft, litter for the clouded agaric) where no colony has claimed it may take and start a colony of their own, a rival that won't fuse with its parent.
+
+No colony is yours: any number of species can share the ground, each colony living or dying by its own settings. So far there are two:
+
+- **Sulphur tuft** (*Hypholoma fasciculare*): a cord-former of dead wood. A few thick cream cords range through the litter and topsoil linking the pieces of wood it rots; tufts of yellow caps on the wood in late summer and autumn.
+- **Clouded agaric** (*Clitocybe nebularis*): a leaf-litter decomposer. A fine white mat of threads that stays in the litter and top of the soil and hardly touches wood; big grey caps from the litter in mid to late autumn.
+
+Species are defined as data in `src/sim/species.js`. Showers come on their own, more often in autumn and winter; the Rain button starts an 8-hour shower whenever you like.
 
 ## Layout
 
@@ -48,6 +56,7 @@ src/sim/environment.js  water, evaporation, rain, nutrient leaching
 src/season.js       the calendar: seasons, day length, air and soil temperature, leaf fall
 src/sim/fruiting.js mushrooms: when and where the colony fruits, and what it costs
 src/render/mushrooms.js  drawing the mushroom clusters
+src/sim/species.js  the species: growth, food, depth, fruiting and look settings for each
 src/sim/network.js  the fungal network: growth, food scent, local reserves and transport through the cords, thickening, die-back
 src/render/network.js   draws cords by thickness, flow pulses and smoothly growing tips
 src/sim/worker.js   simulation loop and state

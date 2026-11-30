@@ -5,6 +5,7 @@ import { Camera, attachCameraInput } from './camera.js';
 import { Renderer } from './renderer.js';
 import { bakeWorld } from './render/soil.js';
 import { loadAssets } from './render/assets.js';
+import { SPECIES } from './sim/species.js';
 
 const canvas = document.getElementById('view');
 const clockEl = document.getElementById('clock');
@@ -44,7 +45,7 @@ function startWorld(s, type) {
   seedEl.textContent = s;
   state = null;
   renderer.clearWorld();
-  showHint('Click the soil to plant a spore');
+  showHint('Pick a species, then click the soil to plant a spore');
   worker.postMessage({ type, seed: s });
 }
 
@@ -89,12 +90,30 @@ function showHint(text, warn = false) {
   clearTimeout(hintTimer);
 }
 
+// Any number of spores, of any species, can be planted at any time. The
+// camera flies in only for the first, while there's nothing else to see.
+let plantSp = 0;
 function onTap(sx, sy) {
-  if (!state || state.net.spore !== 'none') return;
+  if (!state) return;
   const [x, y] = camera.screenToWorld(sx, sy);
-  lastPlant = [x, y];
-  worker.postMessage({ type: 'plant', x, y });
+  lastPlant = state.net.spore === 'none' ? [x, y] : null;
+  worker.postMessage({ type: 'plant', x, y, sp: plantSp });
 }
+
+const speciesGroup = document.getElementById('species');
+const speciesButtons = SPECIES.map((S, i) => {
+  const b = document.createElement('button');
+  b.innerHTML = `<i style="background:rgb(${S.look.cord.join(',')})"></i>${S.name}`;
+  b.title = `Plant ${S.name} (${S.latin})`;
+  b.addEventListener('click', () => setPlantSpecies(i));
+  speciesGroup.appendChild(b);
+  return b;
+});
+function setPlantSpecies(i) {
+  plantSp = i;
+  speciesButtons.forEach((b, k) => b.classList.toggle('active', k === i));
+}
+setPlantSpecies(0);
 
 // ---- UI ----
 
@@ -155,7 +174,7 @@ worker.onmessage = (e) => {
     if (d.ok) {
       // Fly in close: the colony starts tiny.
       if (lastPlant) camera.flyTo(lastPlant[0], lastPlant[1], 3.5);
-      showHint('Spore planted. It will germinate once the soil is damp.');
+      showHint(`${SPECIES[d.sp ?? 0].name} planted. It will germinate once the soil is damp.`);
       hintTimer = setTimeout(() => hintEl.classList.add('hidden'), 4000);
     } else {
       showHint("Spores can't grow in rock or air. Try the soil.", true);
@@ -195,6 +214,7 @@ function frame(now) {
       `pieces     ${state ? state.net.pieces ?? 1 : 0}`,
       `mushrooms  ${state ? state.net.mushrooms ?? 0 : 0}`,
       `colonies   ${state ? state.net.colonies ?? 0 : 0}`,
+      ...(state && state.net.bySpecies ? state.net.bySpecies.map((c, i) => `  ${SPECIES[i].key.padEnd(9)}${c.colonies} (${c.edges} cords)`) : []),
       `tips       ${state ? state.net.tips : 0}  (dormant ${state ? state.net.dormant : 0})`,
       `biomass    ${state ? state.net.pool.toFixed(1) : 0}`,
       `zoom       ${camera.zoom.toFixed(2)}`,
