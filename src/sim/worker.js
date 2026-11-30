@@ -108,7 +108,7 @@ function sendNetwork(s) {
   s.netSent = s.net.version;
   const snap = networkSnapshot(s.net);
   postMessage({ type: 'network', seed: s.seed, ...snap }, [
-    snap.nodeX.buffer, snap.nodeY.buffer,
+    snap.nodeX.buffer, snap.nodeY.buffer, snap.nodeF.buffer,
     snap.edgeA.buffer, snap.edgeB.buffer, snap.edgeD.buffer, snap.edgeQ.buffer,
     snap.edgeT0.buffer, snap.edgeT1.buffer, snap.edgeOwner.buffer, snap.edgeId.buffer, snap.dying.buffer, snap.tips.buffer,
   ]);

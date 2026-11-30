@@ -64,6 +64,10 @@ const WAVE_LAG = 0.15;
 // flashing brighter.
 const SOIL_TONE = [58, 41, 31];
 const CREAM = [236, 226, 206];
+// Resource view: cords by how full of reserves they are.
+const RES_EMPTY = [150, 152, 160], RES_FULL = [255, 205, 85];
+// How faded the cord under a starving tip is drawn (0..1, as withering).
+const STARVE_FADE = 0.8;
 const mixed = (rgb, a) => `rgb(${SOIL_TONE.map((s, i) => Math.round(s + (rgb[i] - s) * a)).join(',')})`;
 // Most the drawn thickness may change in one frame, so it stays smooth at
 // high speed.
@@ -169,7 +173,24 @@ export class NetworkView {
       if (Math.abs(Q[e]) > 0.02 || snap.minute - snap.edgeT1[e] < 1440) continue;
       wl[e] = Math.max(0, Math.min(1, (0.58 - D[e]) / 0.18));
     }
+    // A tip that has stalled for lack of supply: the cords it's on fade as
+    // withering ones do, and recover if supply gets through again.
+    const tp = snap.tips;
+    if (tp) for (let i = 0; i < tp.length; i += TIP_STRIDE) {
+      if (tp[i + 5] !== 2) continue;
+      // (The last two cords behind it, the nearest more.)
+      const e = inEdge[tp[i + 8]];
+      if (e < 0) continue;
+      wl[e] = Math.max(wl[e], STARVE_FADE);
+      const e2 = inEdge[a[e]];
+      if (e2 >= 0 && e2 !== e) wl[e2] = Math.max(wl[e2], STARVE_FADE * 0.6);
+    }
     this.wither = wl;
+    // How full of reserves each cord is (the mean of its two ends), in
+    // steps for the Resource view.
+    const F = snap.nodeF, fb = new Uint8Array(n);
+    if (F) for (let e = 0; e < n; e++) fb[e] = Math.round(Math.sqrt((F[a[e]] + F[b[e]]) / 2) * WSTEPS);
+    this.fullBin = fb;
     if (snap.dying && snap.dying.length) this.addDying(snap.dying, segs, n, snap.minute);
     this.ctrl = ctrl;
     this.segs = segs;
@@ -195,6 +216,7 @@ export class NetworkView {
     const dt = this.lastNow ? Math.min(0.1, (now - this.lastNow) / 1000) : 0;
     this.lastNow = now;
     this.tickClock(state, now, dt, speed);
+    this.resMode = !!resourceView;
     this.easeThickness();
     if (speed > 0) this.flowClock += dt;
     const flow = this.flowView && !resourceView;
@@ -228,7 +250,6 @@ export class NetworkView {
       const ox = (cc.x - cam.x) * cam.zoom * dpr, oy = (cc.y - cam.y) * cam.zoom * dpr;
       ctx.save();
       ctx.setTransform(k, 0, 0, k, ox, oy);
-      if (resourceView) ctx.globalCompositeOperation = 'lighter';
       ctx.drawImage(this.cache, 0, 0);
       this.cacheShift = { k, ox, oy };
       ctx.restore();
@@ -384,6 +405,8 @@ export class NetworkView {
 
   // Style a cord is drawn with right now (see the keys above).
   keyOf(e) {
+    // Resource view: thickness and how full of reserves the cord is.
+    if (this.resMode) return lvOf(this.disp[e]) + WSTEP * (this.fullBin ? this.fullBin[e] : 0);
     const k = lvOf(this.disp[e]) + WSTEP * Math.round(this.dispW[e] * WSTEPS);
     return this.woodNode && this.woodNode[this.ea[e]] ? WOODK + k : k;
   }
@@ -391,11 +414,13 @@ export class NetworkView {
   strokeKey(c, key, path, z, glowView) {
     const wood = key >= WOODK, k = wood ? key - WOODK : key;
     const lv = k % WSTEP, wf = Math.floor(k / WSTEP) / WSTEPS;
-    if (glowView && wf > 0.5) return;
     const w = Math.max(LW[lv] * 0.85, (0.3 + 0.0045 * lv) / z);
     if (glowView) {
-      c.strokeStyle = `rgba(150,255,225,${LA[lv]})`;
-      c.lineWidth = Math.max(LW[lv], (0.4 + 0.005 * lv) / z);
+      // Resource view: grey where empty, warm gold where full (wf here is
+      // fullness).
+      const col = RES_EMPTY.map((v, i) => Math.round(v + (RES_FULL[i] - v) * wf));
+      c.strokeStyle = `rgba(${col[0]},${col[1]},${col[2]},${Math.min(1, 0.45 + 0.55 * wf)})`;
+      c.lineWidth = Math.max(LW[lv], (0.8 + 0.01 * lv) / z);
       c.stroke(path);
       return;
     }
@@ -480,7 +505,6 @@ export class NetworkView {
     if (!paths.size) return;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    if (glowView) ctx.globalCompositeOperation = 'lighter';
     for (const key of [...paths.keys()].sort((a, b) => a - b)) this.strokeKey(ctx, key, paths.get(key), z, glowView);
     ctx.globalCompositeOperation = 'source-over';
   }
@@ -576,7 +600,6 @@ export class NetworkView {
     c.setTransform(z, 0, 0, z, -cam.x * z, -cam.y * z);
     c.lineCap = 'round';
     c.lineJoin = 'round';
-    if (glowView) c.globalCompositeOperation = 'lighter';
     for (const key of [...paths.keys()].sort((a, b) => a - b)) this.strokeKey(c, key, paths.get(key), cam.zoom, glowView);
     c.globalCompositeOperation = 'source-over';
     this.dirty = false;
@@ -696,13 +719,15 @@ export class NetworkView {
     if (!P) return;
     const z = cam.zoom;
     const vx0 = cam.x - 20, vy0 = cam.y - 20, vx1 = cam.x + cam.vw / z + 20, vy1 = cam.y + cam.vh / z + 20;
-    const stems = new Array(NL).fill(null);
+    const stems = new Map();
     for (let k = 0; k < P.length; k += PL) {
       if (P[k + 9] !== 1) continue;
       const ex = P[k + 6], ey = P[k + 7];
       if (ex < vx0 || ex > vx1 || ey < vy0 || ey > vy1) continue;
-      const b = P[k + 11];
-      const stem = stems[b] || (stems[b] = new Path2D());
+      // A starving tip is drawn faded, like the cord it's on.
+      const b = P[k + 11] + (P[k + 10] === 2 ? WSTEP * Math.round(STARVE_FADE * WSTEPS) : 0);
+      let stem = stems.get(b);
+      if (!stem) stems.set(b, (stem = new Path2D()));
       stem.moveTo(P[k], P[k + 1]);
       stem.bezierCurveTo(P[k + 2], P[k + 3], P[k + 4], P[k + 5], ex, ey);
     }
@@ -710,7 +735,7 @@ export class NetworkView {
     // it completes.
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    for (let k = 0; k < NL; k++) if (stems[k]) this.strokeKey(ctx, k, stems[k], z, false);
+    for (const k of [...stems.keys()].sort((a, b) => a - b)) this.strokeKey(ctx, k, stems.get(k), z, false);
   }
 
   // Resource view: tips simply extend as thin lines.
@@ -723,7 +748,7 @@ export class NetworkView {
       p.moveTo(P[k], P[k + 1]);
       p.bezierCurveTo(P[k + 2], P[k + 3], P[k + 4], P[k + 5], P[k + 6], P[k + 7]);
     }
-    ctx.strokeStyle = 'rgba(150,255,225,0.6)';
+    ctx.strokeStyle = `rgba(${RES_EMPTY.join(',')},0.8)`;
     ctx.lineWidth = Math.max(0.35, 0.6 / cam.zoom);
     ctx.stroke(p);
   }

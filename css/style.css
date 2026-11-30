@@ -123,3 +123,6 @@ button.active {
 .sw.flowmid { background: rgb(110,220,170); }
 .sw.flowhi { background: rgb(255,170,60); }
 .legend .muted { opacity: 0.65; }
+.sw.resfull { background: rgb(255,205,85); }
+.sw.resempty { background: rgb(150,152,160); }
+#legend .sep { margin-left: 10px; opacity: 0.8; }

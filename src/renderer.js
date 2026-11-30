@@ -125,8 +125,11 @@ export class Renderer {
     } else if (this.resourceView) {
       ctx.fillStyle = 'rgba(8,6,4,0.8)';
       ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+      // (Soil at half strength, so the cords' reserves read on top.)
       ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.5;
       ctx.drawImage(this.overlays.res.canvas, 0, 0, WORLD_W, WORLD_H);
+      ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'source-over';
     } else {
       ctx.drawImage(this.overlays.wet.canvas, 0, 0, WORLD_W, WORLD_H);

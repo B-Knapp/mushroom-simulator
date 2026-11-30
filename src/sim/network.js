@@ -789,11 +789,20 @@ export function networkSnapshot(net) {
   const tipsArr = [];
   for (const t of net.tips) {
     if (t.dead) continue;
-    // Idle flag only for tips stalled for a while (dry soil or no food).
-    tipsArr.push(net.nx[t.node], net.ny[t.node], t.ang, t.acc, t.rate || 0, (t.idleH || 0) > 6 ? 1 : 0, t.id, t.segStart ?? net.minute, t.node, t.segLen || SEG);
+    // Idle flag only for tips stalled for a while: 2 if it's for lack of
+    // supply (starving), 1 for anything else (dry or cold soil).
+    const idle = (t.idleH || 0) > 6 ? (t.starved && !t.dormant ? 2 : 1) : 0;
+    tipsArr.push(net.nx[t.node], net.ny[t.node], t.ang, t.acc, t.rate || 0, idle, t.id, t.segStart ?? net.minute, t.node, t.segLen || SEG);
+  }
+  // How full each node's reserves are, 0..1.
+  const nodeF = new Float32Array(net.nodeCount);
+  for (let i = 0; i < net.nodeCount; i++) {
+    const v = net.nV[i];
+    nodeF[i] = net.nAlive[i] && v > 0 ? Math.max(0, Math.min(1, net.nS[i] / v)) : 0;
   }
   return {
     nodeX: net.nx.slice(0, net.nodeCount),
+    nodeF,
     nodeY: net.ny.slice(0, net.nodeCount),
     edgeA, edgeB, edgeD, edgeQ, edgeT0, edgeT1, edgeOwner, edgeId,
     minute: net.minute,
@@ -1138,7 +1147,7 @@ function addNode(net, x, y, owner, seq, minute) {
   net.nx[i] = x; net.ny[i] = y;
   net.nOwner[i] = owner; net.nSeq[i] = seq; net.nBorn[i] = minute;
   net.nDeg[i] = 0; net.nAlive[i] = 1; net.nIn[i] = -1; net.nFuse[i] = -1; net.nComp[i] = 0;
-  net.nS[i] = 0; net.nX[i] = 0; net.nC[i] = 0;
+  net.nS[i] = 0; net.nX[i] = 0; net.nC[i] = 0; net.nV[i] = VOL_BASE;
   const c = cellAt(x, y);
   net.next[i] = net.head[c];
   net.head[c] = i;
@@ -1227,7 +1236,7 @@ function compactNodes(net) {
       net.nx[k] = net.nx[i]; net.ny[k] = net.ny[i];
       net.nOwner[k] = net.nOwner[i]; net.nSeq[k] = net.nSeq[i];
       net.nBorn[k] = net.nBorn[i]; net.nDeg[k] = net.nDeg[i]; net.nAlive[k] = 1; net.nIn[k] = net.nIn[i]; net.nFuse[k] = net.nFuse[i]; net.nComp[k] = net.nComp[i];
-      net.nS[k] = net.nS[i]; net.nX[k] = net.nX[i]; net.nC[k] = net.nC[i];
+      net.nS[k] = net.nS[i]; net.nX[k] = net.nX[i]; net.nC[k] = net.nC[i]; net.nV[k] = net.nV[i];
     }
     k++;
   }
