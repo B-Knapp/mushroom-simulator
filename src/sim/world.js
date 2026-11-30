@@ -235,10 +235,11 @@ export function dropLeaves(w, rng, patches = 3) {
     for (let x = Math.max(0, cx - half); x < Math.min(GW, cx + half); x++) {
       for (let y = w.litterTop[x]; y < Math.min(w.ground[x], w.litterTop[x] + 3); y++) {
         const i = y * GW + x;
-        // Free litter, or where earlier fallen leaves have rotted away.
+        // Free litter, or where earlier fallen leaves (or the last of a
+        // rotted branch) have gone.
         const f0 = w.food[i] === -1 ? null : w.foods[w.food[i]];
-        const spent = f0 && f0.kind === 'fallen' && (w.cellStock[i] <= 0.02 || (w.crumbled && w.crumbled[i]));
-        if (w.type[i] === LITTER && (!f0 || spent)) cells.push(i);
+        const spent = f0 && (f0.kind === 'fallen' || f0.fell) && (w.cellStock[i] <= 0.02 || (w.crumbled && w.crumbled[i]));
+        if ((w.type[i] === LITTER || (spent && f0.fell)) && (!f0 || spent)) cells.push(i);
       }
     }
     if (cells.length < half * 3) continue; // mostly taken (another pile, the log)
@@ -249,10 +250,61 @@ export function dropLeaves(w, rng, patches = 3) {
       if (old !== -1) { w.foods[old].stock -= Math.max(0, w.cellStock[i]); w.foods[old].cells = w.foods[old].cells.filter((c) => c !== i); }
       w.food[i] = id; w.cellStock[i] = f.perCell;
       if (w.crumbled) w.crumbled[i] = 0;
+      if (w.gone) w.gone[i] = 0;
+      if (w.type[i] !== LITTER) { w.type[i] = LITTER; (w.reshaped ||= new Set()).add(old); }
     }
     w.foods.push(f);
     buildHalo(w, f);
     added.push(f);
   }
   return added;
+}
+
+// Windfall: a dead branch or, now and then, a whole trunk comes down and
+// lies on the litter, a new food base for the colony. Shaped like the
+// starting log (rounded ends, sunk a row into the litter), at a free spot:
+// no food heaped there already, except what's been eaten away. Returns the
+// new food, or null if there was nowhere for it.
+export function dropWood(w, rng) {
+  const big = rng() < 0.15;
+  const len = Math.round(big ? rng.range(100, 160) : rng.range(40, 90));
+  const diam = Math.round(big ? rng.range(10, 14) : rng.range(5, 8));
+  for (let tries = 0; tries < 30; tries++) {
+    const x0 = rng.int(10, GW - len - 10), x1 = x0 + len;
+    let base = 0, ok = true;
+    for (let x = x0 - 4; x < x1 + 4 && ok; x++) {
+      if (x >= x0 && x < x1) base = Math.max(base, w.litterTop[x]);
+      // Anything heaped above the ground here that's still there?
+      for (let y = 0; y < w.ground[x]; y++) {
+        const i = y * GW + x, fid = w.food[i];
+        if (fid !== -1 && w.foods[fid].kind !== 'fallen' && !(w.gone && w.gone[i]) && w.cellStock[i] > 0.02) { ok = false; break; }
+      }
+    }
+    if (!ok) continue;
+    const bottom = base + 1, top = bottom - diam;
+    const id = w.foods.length;
+    const f = { id, kind: 'log', x0, x1, top, bottom, diam, cells: [], leach: 0.0004, perCell: 1.0, fell: true };
+    for (let x = x0; x < x1; x++) {
+      const e = Math.min(x - x0, x1 - 1 - x);
+      const inset = e < 3 ? 3 - e : 0;
+      for (let y = top + inset; y <= bottom - Math.floor(inset / 2); y++) {
+        const i = y * GW + x;
+        const old = w.food[i];
+        if (old !== -1) {
+          w.foods[old].stock -= Math.max(0, w.cellStock[i]);
+          w.foods[old].cells = w.foods[old].cells.filter((c) => c !== i);
+          (w.reshaped ||= new Set()).add(old); // its columns need working out again
+        }
+        w.type[i] = WOOD; w.food[i] = id; w.cellStock[i] = f.perCell;
+        if (w.gone) w.gone[i] = 0;
+        if (w.crumbled) w.crumbled[i] = 0;
+        f.cells.push(i);
+      }
+      if (w.surface) w.surface[x] = Math.min(w.surface[x], top + inset);
+    }
+    w.foods.push(f);
+    buildHalo(w, f);
+    return f;
+  }
+  return null;
 }

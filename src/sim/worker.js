@@ -4,9 +4,9 @@
 
 import { SIM_DT_MIN, SIM_MIN_PER_SEC_AT_1X, START_MINUTE, ENV_EVERY_TICKS, GW, GH } from '../config.js';
 import { makeRng, subSeed } from '../rng.js';
-import { generateWorld, dropLeaves } from './world.js';
+import { generateWorld, dropLeaves, dropWood } from './world.js';
 import { createEnvironment, stepEnvironment, startRain, airTemp } from './environment.js';
-import { leafFall, seasonOf } from '../season.js';
+import { leafFall, seasonOf, windfallChance } from '../season.js';
 import { createNetwork, plantSpore, stepNetwork, hourlyNetwork, networkSnapshot, networkStats, decaySnapshot } from './network.js';
 
 const LOOP_MS = 8;             // how often the loop wakes up
@@ -46,6 +46,7 @@ function createSim(seed) {
     netSent: -1,
     decayHour: -1,
     leafRng: makeRng(subSeed(seed, 'leaves')),
+    woodRng: makeRng(subSeed(seed, 'wood')),
   };
   // Warm up without counting toward the visible clock.
   while (s.minute < START_MINUTE) tick(s);
@@ -66,6 +67,18 @@ function tick(s) {
       s.lastLeafDay = Math.floor(s.minute / 1440);
       const added = dropLeaves(s.world, s.leafRng, patches);
       if (added.length) postMessage({ type: 'leaffall', seed: s.seed, foods: added.map((f) => ({ id: f.id, cells: f.cells })) });
+    }
+    // Windfall: once a day, a chance that a dead branch or trunk comes down.
+    const day = Math.floor(s.minute / 1440);
+    if (s.minute >= START_MINUTE && day !== s.lastWoodDay) {
+      s.lastWoodDay = day;
+      if (s.woodRng() < windfallChance(s.minute)) {
+        const f = dropWood(s.world, s.woodRng);
+        if (f) {
+          const { halo, haloSrc, ...rest } = f;
+          postMessage({ type: 'woodfall', seed: s.seed, food: rest });
+        }
+      }
     }
   }
   // Later phases plug in here: organisms.

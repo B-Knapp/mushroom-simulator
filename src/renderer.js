@@ -6,7 +6,9 @@ import { MushroomView } from './render/mushrooms.js';
 import { WORLD_W, WORLD_H, CELL, GW } from './config.js';
 import { Overlays } from './render/overlays.js';
 import { NetworkView } from './render/network.js';
-import { fallenLeaves, drawLeafP } from './render/soil.js';
+import { fallenLeaves, drawLeafP, surfaceLine, paintLog } from './render/soil.js';
+import { makeRng } from './rng.js';
+import { WOOD } from './soilTypes.js';
 import { AIR } from './soilTypes.js';
 
 export class Renderer {
@@ -41,7 +43,14 @@ export class Renderer {
     this.foodLayer = baked.food;
     this.overlays.setWorld(world, baked.food);
     this.network.setWorld(world);
-    // What's above the soil (the only part that night darkens).
+    this.assets = baked.assets || {};
+    this.fallingWood = [];
+    this.buildSky();
+  }
+
+  // What's above the soil (the only part that night darkens).
+  buildSky() {
+    const world = this.world;
     const sky = new Path2D();
     sky.moveTo(0, 0);
     for (let gx = 0; gx < GW; gx++) {
@@ -68,6 +77,36 @@ export class Renderer {
   setNetwork(snap) {
     this.network.set(snap, performance.now());
     this.mushrooms.set(snap.fruits);
+  }
+
+  // Windfall: a branch or trunk drops onto the litter, then becomes part of
+  // the food layer (where it's eaten away like the first log).
+  addWoodFall(f, now) {
+    const w = this.world;
+    if (!w) return;
+    w.foods[f.id] = f;
+    for (const c of f.cells) { w.cellType[c] = WOOD; w.food[c] = f.id; }
+    w.surface = null; // (worked out again where rain lands)
+    this.buildSky();
+    this.fallingWood.push({ f, t0: now, dur: 900, drop: (f.bottom - 2) * 4 + 60 });
+  }
+
+  drawFallingWood(ctx, now) {
+    if (!this.fallingWood.length) return;
+    this.fallingWood = this.fallingWood.filter((o) => {
+      const u = Math.min(1, (now - o.t0) / o.dur);
+      if (u >= 1) {
+        const L = this.foodLayer;
+        paintLog(L.wood.getContext('2d'), makeRng(o.f.id * 7919), o.f, this.assets);
+        if (L.lastArgs) L.render(...L.lastArgs);
+        return false;
+      }
+      ctx.save();
+      ctx.translate(0, -o.drop * (1 - u * u)); // falls, speeding up
+      paintLog(ctx, makeRng(o.f.id * 7919), o.f, this.assets);
+      ctx.restore();
+      return true;
+    });
   }
 
   // Leaf fall: the new leaves drift down from above, then settle into the
@@ -102,6 +141,9 @@ export class Renderer {
 
   updateDecay(eaten, colon, crumbled, tops) {
     this.overlays.updateDecay(eaten, colon, crumbled, tops);
+    // Where food heaped above the ground (the log, leaf piles) now tops out,
+    // so mushrooms on it sink with it as it's eaten away.
+    this.topAt = tops ? surfaceLine(tops) : null;
   }
 
   updateGrids(moisture, nutrient) {
@@ -122,9 +164,10 @@ export class Renderer {
     ctx.drawImage(this.base, 0, 0, WORLD_W, WORLD_H);
     ctx.drawImage(this.foodLayer.canvas, 0, 0, WORLD_W, WORLD_H);
     this.drawFalling(ctx, now);
+    this.drawFallingWood(ctx, now);
     const dtM = this.lastMush ? Math.min(0.1, (now - this.lastMush) / 1000) : 0;
     this.lastMush = now;
-    this.mushrooms.draw(ctx, cam, dtM);
+    this.mushrooms.draw(ctx, cam, dtM, this.topAt);
 
     if (this.flowView && !this.resourceView) {
       // Flow view: the world dimmed so the coloured cords read clearly.

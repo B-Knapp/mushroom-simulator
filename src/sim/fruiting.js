@@ -29,6 +29,7 @@ const COLLAPSE_H = 4 * 24;   // collapsing and rotting
 const ABORT_H = 3 * 24;      // a failed pin withering away
 const STALL_H = 72;          // no supply this long, before half built: abort
 const BASE_STOCK = 0.3;      // food left in the base's cell (so it isn't about to crumble)
+const RESERVE_NEEDED = 10 * COST; // a struggling colony doesn't fruit
 const ROT_BACK = 0.5;        // share of what it cost that returns to the soil
 
 // Top of the ground (or of food heaped on it) in a column, in cells.
@@ -52,16 +53,16 @@ export function startFruiting(net, rng, minute) {
   let best = -1, bestF = FULL;
   for (let i = 0; i < net.nodeCount; i++) {
     if (!net.nAlive[i]) continue;
-    const v = net.nV[i];
+    const v = net.nV[i] + net.nBcap[i];
     if (!(v > 0)) continue;
-    const full = net.nS[i] / v;
+    const full = (net.nS[i] + net.nB[i]) / v;
     if (full < bestF) continue;
     const gx = Math.floor(net.nx[i] / CELL), gy = Math.floor(net.ny[i] / CELL);
     const c = gy * GW + gx;
     if (w.food[c] === -1 || w.cellStock[c] <= BASE_STOCK) continue;
     if (gy - surfaceRow(w, gx) > NEAR_SURFACE) continue;
     if (w.moisture[c] / Math.max(0.2, FC[w.type[c]]) < WET) continue;
-    if ((net.pools[net.nComp[i]] || 0) < 2 * COST) continue;
+    if ((net.pools[net.nComp[i]] || 0) < RESERVE_NEEDED) continue;
     if (live.some((f) => Math.abs(f.gx - gx) < SPACING)) continue;
     best = i; bestF = full;
   }
@@ -81,6 +82,8 @@ export function stepFruits(net, dtH) {
   for (const f of net.fruits) {
     if (f.phase === 'gone') continue;
     f.h += dtH;
+    // The ground under it can sink as the food it stands on is eaten.
+    f.y = surfaceRow(w, f.gx) * CELL;
     if (f.phase === 'grow') {
       const p = f.stock / f.cost;
       // If the node under it dies (its bit of food crumbled), the cluster

@@ -104,3 +104,9 @@ export function leafFall(minute, lastDay) {
   if (k >= 0 && k < LEAF_EVERY * LEAF_DROPS) return k % LEAF_EVERY === 0 ? LEAF_PATCHES : 0;
   return yd > 0 && yd % TRICKLE_EVERY === 0 ? TRICKLE_PATCHES : 0;
 }
+
+// Windfall: dead branches (and now and then a trunk) come down about four
+// times a year, more in the stormy wet seasons. Chance on a given day.
+export function windfallChance(minute) {
+  return wetness(minute) / 90;
+}

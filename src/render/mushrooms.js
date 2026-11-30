@@ -66,7 +66,9 @@ export class MushroomView {
   // Ease shown growth toward the sim's, so it grows smoothly between
   // snapshots (a cluster takes days; a snapshot comes several times a
   // second of sim time).
-  draw(ctx, cam, dtS) {
+  // topAt: the settling surface of food heaped above the ground (world y
+  // at x, 0 where there's none), so stems stand on what's left of it.
+  draw(ctx, cam, dtS, topAt) {
     if (!this.items.size) return;
     const x0 = cam.x - 60, x1 = cam.x + cam.vw / cam.zoom + 60;
     const k = Math.min(1, dtS * 1.5);
@@ -75,11 +77,14 @@ export class MushroomView {
       m.p += (f.p - m.p) * k;
       m.t += (f.t - m.t) * k;
       if (f.x < x0 || f.x > x1) continue;
-      this.drawCluster(ctx, m, f);
+      this.drawCluster(ctx, m, f, topAt);
     }
   }
 
-  drawCluster(ctx, m, f) {
+  drawCluster(ctx, m, f, topAt) {
+    // The ground under a stem: the food's surface where there is one, else
+    // the top of the soil (from the sim); set a little into it.
+    const ground = (x) => { const t = topAt ? topAt(x) : 0; return (t > 0 ? t : f.y) + 1.5; };
     const ripe = f.phase === 'mature' ? m.t : f.phase === 'collapse' ? 1 : 0;
     const fall = f.phase === 'collapse' ? m.t : 0;
     const wither = f.phase === 'abort' ? m.t : 0;
@@ -87,7 +92,7 @@ export class MushroomView {
     if (ripe > 0) {
       ctx.fillStyle = rgb(SPORE, 0.35 * ripe * (1 - fall));
       ctx.beginPath();
-      ctx.ellipse(f.x, f.y + 1, 26, 3, 0, 0, Math.PI * 2);
+      ctx.ellipse(f.x, ground(f.x) - 0.5, 26, 3, 0, 0, Math.PI * 2);
       ctx.fill();
     }
     for (const c of m.caps) {
@@ -95,7 +100,8 @@ export class MushroomView {
       const g = clamp01((m.p - c.delay) / (1 - c.delay));
       if (g <= 0.01) continue;
       // (A tuft: the stems rise from nearly one point and lean apart.)
-      this.drawCap(ctx, f.x + c.dx * 0.25, f.y, c, g, ripe, fall, wither);
+      const bx = f.x + c.dx * 0.25;
+      this.drawCap(ctx, bx, ground(bx), c, g, ripe, fall, wither);
     }
   }
 

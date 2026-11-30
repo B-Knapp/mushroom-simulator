@@ -53,7 +53,7 @@ const FOOD_RATE = 0.0035;    // food stock digested per node in food
 const FOOD_YIELD = 6;
 const FULL_DIGEST = 0.1;     // digestion rate while the store is full (surplus respired)
 const VOL_BASE = 0.05;       // reserves a node holds when full, plus...
-const VOL_FOOD = 1.0;        // ...this much in food it's colonized (the colony's food base), plus...
+const VOL_FOOD = 1.0;        // a node in food it's colonized also keeps this much in store (the colony's food base)
 const VOL_PER = 0.028;       // ...this much per unit of cord thickness x length (half of each cord)
 const UPKEEP = 0.00025;      // biomass per unit thickness per segment length
 
@@ -142,6 +142,11 @@ export function createNetwork(world) {
     // Reserves per node, the volume each holds when full (from its cords;
     // nX: extra, the spore), and what it's left to hold after transport.
     nS: new Float32Array(cap), nX: new Float32Array(cap), nV: new Float32Array(cap),
+    // Food-base store: what a node in food has digested beyond what it holds,
+    // kept in the food and let out as the node empties. It's filled only by
+    // digesting, never by the network, so new food doesn't soak up the
+    // colony's reserves.
+    nB: new Float32Array(cap), nBcap: new Float32Array(cap),
     nC: new Float32Array(cap), // fullness after the last transport (warm start)
     pool: 0,         // total reserves, for display
     pools: [0],      // reserves per piece (nodes plus tips)
@@ -326,6 +331,7 @@ export function hourlyNetwork(net, rng, minute) {
   findPieces(net);
   volumes(net);
   feed(net);
+  release(net);
   upkeepAndAdapt(net, minute);
   if (net.slowSteps % TRANSPORT_EVERY === 0) transport(net);
   sprout(net, rng, minute);
@@ -336,7 +342,7 @@ export function hourlyNetwork(net, rng, minute) {
   if (net.deadEdges > 256 && net.deadEdges > net.edgeCount * 0.2) compactEdges(net);
   if (net.deadNodes > 2048 && net.deadNodes > net.nodeCount * 0.35) compactNodes(net);
   net.pool = 0;
-  for (let i = 0; i < net.nodeCount; i++) if (net.nAlive[i]) net.pool += Math.max(0, net.nS[i]);
+  for (let i = 0; i < net.nodeCount; i++) if (net.nAlive[i]) net.pool += Math.max(0, net.nS[i]) + net.nB[i];
   for (const t of net.tips) if (!t.dead) net.pool += Math.max(0, t.buf);
 }
 
@@ -367,7 +373,7 @@ function findPieces(net) {
   // Upkeep per piece carries over from the last step until it's recomputed.
   if (net.upkeep.length !== k) net.upkeep = new Array(k).fill(0);
   net.pools = new Array(k).fill(0);
-  for (let i = 0; i < N; i++) if (net.nAlive[i]) net.pools[net.nComp[i]] += net.nS[i];
+  for (let i = 0; i < N; i++) if (net.nAlive[i]) net.pools[net.nComp[i]] += net.nS[i] + net.nB[i];
   for (const t of net.tips) if (!t.dead && net.nAlive[t.node]) net.pools[net.nComp[t.node]] += t.buf;
 }
 
@@ -377,11 +383,13 @@ function volumes(net) {
   if (net.nV.length < N) net.nV = new Float32Array(net.nx.length);
   const V = net.nV;
   const w = net.world;
+  if (net.nBcap.length < N) net.nBcap = new Float32Array(net.nx.length);
   for (let i = 0; i < N; i++) {
     V[i] = VOL_BASE + net.nX[i];
+    net.nBcap[i] = 0;
     if (!net.nAlive[i]) continue;
     const c = cellAt(net.nx[i], net.ny[i]);
-    if (c >= 0 && w.food[c] !== -1 && w.cellStock[c] > 0.02) V[i] += VOL_FOOD;
+    if (c >= 0 && w.food[c] !== -1 && w.cellStock[c] > 0.02) net.nBcap[i] = VOL_FOOD;
   }
   for (let e = 0; e < net.edgeCount; e++) {
     if (net.ea[e] < 0) continue;
@@ -396,13 +404,13 @@ function volumes(net) {
 function feed(net) {
   const w = net.world;
   const n = w.nutrient, m = w.moisture, food = w.food, stock = w.cellStock;
-  const S = net.nS, V = net.nV;
+  const S = net.nS, V = net.nV, B = net.nB, Bc = net.nBcap;
   for (let i = 0; i < net.nodeCount; i++) {
     if (!net.nAlive[i]) continue;
     // A full node stops uptake from the soil, but food keeps being broken
     // down (more slowly) by the enzymes already out there; the surplus is
     // respired away, not stored.
-    const full = S[i] >= V[i];
+    const full = S[i] >= V[i] && B[i] >= Bc[i];
     const c = cellAt(net.nx[i], net.ny[i]);
     if (c < 0) continue;
     const wet = Math.min(1, m[c] / Math.max(0.2, FC[w.type[c]]));
@@ -411,13 +419,28 @@ function feed(net) {
       const take = Math.min(stock[c], FOOD_RATE * SLOW_H * wet * (full ? FULL_DIGEST : 1));
       stock[c] -= take;
       w.foods[fid].stock -= take;
-      S[i] = Math.min(Math.max(S[i], V[i]), S[i] + take * FOOD_YIELD);
+      // Into the node, then into its food-base store.
+      let got = take * FOOD_YIELD;
+      const into = Math.min(got, Math.max(0, V[i] - S[i]));
+      S[i] += into; got -= into;
+      B[i] = Math.min(Math.max(B[i], Bc[i]), B[i] + got);
       if (!w.crumbled[c]) crumbleCell(net, c);
     } else if (!full && n[c] > 0.002) {
       const take = Math.min(n[c], ABSORB * SLOW_H * n[c] * Math.sqrt(n[c]) * wet);
       n[c] -= take;
       S[i] = Math.min(V[i], S[i] + take * ABSORB_YIELD);
     }
+  }
+}
+
+// Food-base stores let out what the node has room for (all of it, if the
+// node is no longer in food), so the network carries it on from there.
+function release(net) {
+  const S = net.nS, V = net.nV, B = net.nB, Bc = net.nBcap;
+  for (let i = 0; i < net.nodeCount; i++) {
+    if (!(B[i] > 0) || !net.nAlive[i]) continue;
+    const r = Bc[i] > 0 ? Math.min(B[i], Math.max(0, V[i] - S[i])) : B[i];
+    S[i] += r; B[i] -= r;
   }
 }
 
@@ -715,13 +738,16 @@ function sprout(net, rng, minute) {
   if (active >= MAX_TIPS) return;
   for (let i = 0; i < net.nodeCount && active < MAX_TIPS; i++) {
     if (!net.nAlive[i] || net.nDeg[i] > 3) continue;
-    if (net.nS[i] < SPROUT_FULL * net.nV[i] || net.nS[i] < TIP_BUF) continue;
+    const have = net.nS[i] + net.nB[i];
+    if (have < SPROUT_FULL * (net.nV[i] + net.nBcap[i]) || have < TIP_BUF) continue;
     const c = cellAt(net.nx[i], net.ny[i]);
     if (c < 0 || net.density[c] >= CROWD_LIMIT) continue;
     if (growthFactor(w, c, net.ny[i], minute) < 0.2 || rng() > SPROUT_CHANCE) continue;
     const x = net.nx[i], y = net.ny[i];
     const t = addTip(net, i, rng() * Math.PI * 2);
-    t.buf = TIP_BUF; net.nS[i] -= TIP_BUF;
+    t.buf = TIP_BUF;
+    const fromB = Math.min(net.nB[i], TIP_BUF);
+    net.nB[i] -= fromB; net.nS[i] -= TIP_BUF - fromB;
     chooseDirection(net, t, x, y, rng);
     planSegment(net, t, x, y, rng);
     active++;
@@ -811,7 +837,7 @@ export function networkSnapshot(net) {
   const nodeF = new Float32Array(net.nodeCount);
   for (let i = 0; i < net.nodeCount; i++) {
     const v = net.nV[i];
-    nodeF[i] = net.nAlive[i] && v > 0 ? Math.max(0, Math.min(1, net.nS[i] / v)) : 0;
+    nodeF[i] = net.nAlive[i] && v > 0 ? Math.max(0, Math.min(1, (net.nS[i] + net.nB[i]) / (v + net.nBcap[i]))) : 0;
   }
   return {
     nodeX: net.nx.slice(0, net.nodeCount),
@@ -927,6 +953,11 @@ function settleColumn(net, gx, fid) {
 // Columns of food fid above the ground: gx -> { first row, cells top to bottom }.
 function aboveCols(net, fid) {
   net.aboveCols = net.aboveCols || new Map();
+  const w0 = net.world;
+  if (w0.reshaped && w0.reshaped.size) {
+    for (const id of w0.reshaped) net.aboveCols.delete(id);
+    w0.reshaped.clear();
+  }
   let m = net.aboveCols.get(fid);
   if (m) return m;
   const w = net.world;
@@ -1161,7 +1192,7 @@ function addNode(net, x, y, owner, seq, minute) {
   net.nx[i] = x; net.ny[i] = y;
   net.nOwner[i] = owner; net.nSeq[i] = seq; net.nBorn[i] = minute;
   net.nDeg[i] = 0; net.nAlive[i] = 1; net.nIn[i] = -1; net.nFuse[i] = -1; net.nComp[i] = 0;
-  net.nS[i] = 0; net.nX[i] = 0; net.nC[i] = 0; net.nV[i] = VOL_BASE;
+  net.nS[i] = 0; net.nX[i] = 0; net.nC[i] = 0; net.nV[i] = VOL_BASE; net.nB[i] = 0; net.nBcap[i] = 0;
   const c = cellAt(x, y);
   net.next[i] = net.head[c];
   net.head[c] = i;
@@ -1193,8 +1224,8 @@ function killEdge(net, e) {
     net.dying.push(net.nx[p], net.ny[p], net.nx[q], net.ny[q], da <= 0 && db <= 0 ? 1 : 0);
   }
   // What a node cut loose was holding goes back to the end that's left.
-  if (da <= 0 && db > 0) { net.nS[b] += net.nS[a]; net.nS[a] = 0; }
-  if (db <= 0 && da > 0) { net.nS[a] += net.nS[b]; net.nS[b] = 0; }
+  if (da <= 0 && db > 0) { net.nS[b] += net.nS[a] + net.nB[a]; net.nS[a] = 0; net.nB[a] = 0; }
+  if (db <= 0 && da > 0) { net.nS[a] += net.nS[b] + net.nB[b]; net.nS[b] = 0; net.nB[b] = 0; }
   if (da <= 0) killNode(net, a);
   if (db <= 0) killNode(net, b);
 }
@@ -1250,7 +1281,7 @@ function compactNodes(net) {
       net.nx[k] = net.nx[i]; net.ny[k] = net.ny[i];
       net.nOwner[k] = net.nOwner[i]; net.nSeq[k] = net.nSeq[i];
       net.nBorn[k] = net.nBorn[i]; net.nDeg[k] = net.nDeg[i]; net.nAlive[k] = 1; net.nIn[k] = net.nIn[i]; net.nFuse[k] = net.nFuse[i]; net.nComp[k] = net.nComp[i];
-      net.nS[k] = net.nS[i]; net.nX[k] = net.nX[i]; net.nC[k] = net.nC[i]; net.nV[k] = net.nV[i];
+      net.nS[k] = net.nS[i]; net.nX[k] = net.nX[i]; net.nC[k] = net.nC[i]; net.nV[k] = net.nV[i]; net.nB[k] = net.nB[i]; net.nBcap[k] = net.nBcap[i];
     }
     k++;
   }
@@ -1279,7 +1310,7 @@ function compactNodes(net) {
 }
 
 function growNodes(net) {
-  for (const key of ['nx', 'ny', 'nOwner', 'nSeq', 'nBorn', 'nDeg', 'nAlive', 'next', 'nIn', 'nFuse', 'nComp', 'nS', 'nX', 'nV', 'nC']) net[key] = grow(net[key]);
+  for (const key of ['nx', 'ny', 'nOwner', 'nSeq', 'nBorn', 'nDeg', 'nAlive', 'next', 'nIn', 'nFuse', 'nComp', 'nS', 'nX', 'nV', 'nC', 'nB', 'nBcap']) net[key] = grow(net[key]);
 }
 
 function growEdges(net) {

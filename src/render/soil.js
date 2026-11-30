@@ -62,7 +62,7 @@ export function bakeWorld(w, assets = {}) {
   for (const f of w.foods) if (f.kind === 'branch') paintBranch(wctx, rng, f, assets);
   for (const f of w.foods) if (f.kind === 'log') paintLog(wctx, rng, f, assets);
   const leaves = pileLeaves(rng, w, typeAt);
-  return { base: c, food: new FoodLayer(wood, leaves) };
+  return { base: c, food: new FoodLayer(wood, leaves), assets };
 }
 
 // The edible things: wood (one picture, eaten away with soft-edged holes)
@@ -127,7 +127,7 @@ export class FoodLayer {
 
 // Settling surface per world x, interpolated between column centres; 0 (no
 // cut) away from food above the ground.
-function surfaceLine(tops) {
+export function surfaceLine(tops) {
   const t = Float32Array.from(tops);
   // Extend each heap two columns past its ends.
   for (let pass = 0; pass < 2; pass++) {
@@ -652,7 +652,7 @@ function paintBranch(ctx, rng, f, assets) {
   ctx.restore();
 }
 
-function paintLog(ctx, rng, f, assets) {
+export function paintLog(ctx, rng, f, assets) {
   const x = f.x0 * CELL, y = f.top * CELL;
   const lw = (f.x1 - f.x0) * CELL, lh = (f.bottom + 1 - f.top) * CELL;
   const r = Math.min(lh / 2, 16);

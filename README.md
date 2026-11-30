@@ -28,7 +28,7 @@ Then open http://localhost:8000. Add `?seed=1234` to load a specific world.
 | V | Flow view (how much each cord carries: blue little, green some, orange most; dashes run downstream) |
 | ` | Toggle the debug overlay |
 
-At 1×, one real second is one simulated hour. A year is 360 days, starting on the first day of spring: summers are warm and dry, winters near freezing, and the soil warms and cools later and less the deeper you go. Most leaves fall in autumn, with a trickle the rest of the year. In late summer and autumn, after rain, well-stocked food bases near the surface fruit: clusters of sulphur tuft mushrooms that the colony pays for from its reserves, which open, shed spores and rot back into the soil. Showers come on their own, more often in autumn and winter; the Rain button starts an 8-hour shower whenever you like.
+At 1×, one real second is one simulated hour. A year is 360 days, starting on the first day of spring: summers are warm and dry, winters near freezing, and the soil warms and cools later and less the deeper you go. Most leaves fall in autumn, with a trickle the rest of the year. A few times a year, more in the stormy seasons, a dead branch (now and then a whole trunk) comes down onto the litter as new wood. In late summer and autumn, after rain, well-stocked food bases near the surface fruit: clusters of sulphur tuft mushrooms that the colony pays for from its reserves, which open, shed spores and rot back into the soil. Showers come on their own, more often in autumn and winter; the Rain button starts an 8-hour shower whenever you like.
 
 ## Layout
 
