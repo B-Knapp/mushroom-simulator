@@ -2,6 +2,7 @@
 // simulation: it draws the latest snapshot at display rate.
 
 import { sunHeight } from './season.js';
+import { MushroomView } from './render/mushrooms.js';
 import { WORLD_W, WORLD_H, CELL, GW } from './config.js';
 import { Overlays } from './render/overlays.js';
 import { NetworkView } from './render/network.js';
@@ -18,6 +19,7 @@ export class Renderer {
     this.world = null;
     this.overlays = new Overlays();
     this.network = new NetworkView();
+    this.mushrooms = new MushroomView();
     this.resourceView = false;
     this.flowView = false;
     this.falling = [];
@@ -60,10 +62,12 @@ export class Renderer {
     this.world = null;
     this.base = null;
     this.network.clear();
+    this.mushrooms.clear();
   }
 
   setNetwork(snap) {
     this.network.set(snap, performance.now());
+    this.mushrooms.set(snap.fruits);
   }
 
   // Leaf fall: the new leaves drift down from above, then settle into the
@@ -118,6 +122,9 @@ export class Renderer {
     ctx.drawImage(this.base, 0, 0, WORLD_W, WORLD_H);
     ctx.drawImage(this.foodLayer.canvas, 0, 0, WORLD_W, WORLD_H);
     this.drawFalling(ctx, now);
+    const dtM = this.lastMush ? Math.min(0.1, (now - this.lastMush) / 1000) : 0;
+    this.lastMush = now;
+    this.mushrooms.draw(ctx, cam, dtM);
 
     if (this.flowView && !this.resourceView) {
       // Flow view: the world dimmed so the coloured cords read clearly.

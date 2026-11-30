@@ -28,7 +28,7 @@ Then open http://localhost:8000. Add `?seed=1234` to load a specific world.
 | V | Flow view (how much each cord carries: blue little, green some, orange most; dashes run downstream) |
 | ` | Toggle the debug overlay |
 
-At 1×, one real second is one simulated hour. A year is 360 days, starting on the first day of spring: summers are warm and dry, winters near freezing, and the soil warms and cools later and less the deeper you go. Most leaves fall in autumn, with a trickle the rest of the year. Showers come on their own, more often in autumn and winter; the Rain button starts an 8-hour shower whenever you like.
+At 1×, one real second is one simulated hour. A year is 360 days, starting on the first day of spring: summers are warm and dry, winters near freezing, and the soil warms and cools later and less the deeper you go. Most leaves fall in autumn, with a trickle the rest of the year. In late summer and autumn, after rain, well-stocked food bases near the surface fruit: clusters of sulphur tuft mushrooms that the colony pays for from its reserves, which open, shed spores and rot back into the soil. Showers come on their own, more often in autumn and winter; the Rain button starts an 8-hour shower whenever you like.
 
 ## Layout
 
@@ -46,6 +46,8 @@ src/render/overlays.js  wet-soil darkening and the resource view
 src/sim/world.js    procedural world generation
 src/sim/environment.js  water, evaporation, rain, nutrient leaching
 src/season.js       the calendar: seasons, day length, air and soil temperature, leaf fall
+src/sim/fruiting.js mushrooms: when and where the colony fruits, and what it costs
+src/render/mushrooms.js  drawing the mushroom clusters
 src/sim/network.js  the fungal network: growth, food scent, local reserves and transport through the cords, thickening, die-back
 src/render/network.js   draws cords by thickness, flow pulses and smoothly growing tips
 src/sim/worker.js   simulation loop and state

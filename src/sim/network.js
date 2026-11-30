@@ -22,6 +22,7 @@
 import { GW, GH, CELL, WORLD_W, WORLD_H, SIM_DT_MIN, ENV_EVERY_TICKS } from '../config.js';
 import { AIR, ROCK, SOIL, FC } from '../soilTypes.js';
 import { soilTemp } from './environment.js';
+import { startFruiting, stepFruits, fruitSnapshot } from './fruiting.js';
 
 // --- Growth ------------------------------------------------------------------
 const SEG = 6;               // world units per segment
@@ -149,6 +150,8 @@ export function createNetwork(world) {
     root: -1,
     spore: null,
     fusions: 0,
+    fruits: [],      // mushroom clusters (see fruiting.js)
+    nextFruitId: 1,
     // How tips have ended: fused, lost (their cord died under them), gave up, blocked.
     tipEnds: { fused: 0, lost: 0, gaveUp: 0, blocked: 0 },
     hours: 0,
@@ -326,6 +329,8 @@ export function hourlyNetwork(net, rng, minute) {
   upkeepAndAdapt(net, minute);
   if (net.slowSteps % TRANSPORT_EVERY === 0) transport(net);
   sprout(net, rng, minute);
+  startFruiting(net, rng, minute);
+  stepFruits(net, SLOW_H);
   net.slowSteps++;
   if (net.hours % SCENT_EVERY_H < SLOW_H) computeScent(net);
   if (net.deadEdges > 256 && net.deadEdges > net.edgeCount * 0.2) compactEdges(net);
@@ -481,6 +486,8 @@ function transport(net) {
     t.pull = t.unfed ? 0 : TIP_DRAW * Math.min(1, Math.max(0, 1 - t.buf / TIP_BUF));
     gt[t.node] += t.pull;
   }
+  // Growing mushrooms pull on their food base too.
+  for (const f of net.fruits) if (f.pull > 0 && f.node >= 0 && f.node < N && nAlive[f.node]) gt[f.node] += f.pull;
   for (let i = 0; i < N; i++) {
     if (!nAlive[i]) { diag[i] = 1; continue; }
     diag[i] = V[i] / dt + gt[i];
@@ -575,6 +582,12 @@ function transport(net) {
     const got = t.pull * x[t.node] * dt;
     err[net.nComp[t.node]] -= got;
     t.buf += got;
+  }
+  for (const f of net.fruits) {
+    if (!(f.pull > 0) || f.node < 0 || f.node >= N || !nAlive[f.node]) continue;
+    const got = f.pull * x[f.node] * dt;
+    err[net.nComp[f.node]] -= got;
+    f.stock += got;
   }
   for (let i = 0; i < N; i++) {
     if (!nAlive[i]) { net.nC[i] = 0; continue; }
@@ -803,6 +816,7 @@ export function networkSnapshot(net) {
   return {
     nodeX: net.nx.slice(0, net.nodeCount),
     nodeF,
+    fruits: fruitSnapshot(net),
     nodeY: net.ny.slice(0, net.nodeCount),
     edgeA, edgeB, edgeD, edgeQ, edgeT0, edgeT1, edgeOwner, edgeId,
     minute: net.minute,
@@ -820,7 +834,7 @@ export function networkStats(net) {
   }
   return {
     nodes: net.nodeCount - net.deadNodes, edges: net.edgeCount - net.deadEdges,
-    tips: active, dormant: idle, pool: net.pools.reduce((a, b) => a + b, 0), fusions: net.fusions, pieces: net.pieces,
+    tips: active, dormant: idle, pool: net.pools.reduce((a, b) => a + b, 0), fusions: net.fusions, pieces: net.pieces, mushrooms: net.fruits.length,
     spore: net.spore ? (net.spore.germinated ? 'germinated' : 'waiting') : 'none',
   };
 }
@@ -1254,6 +1268,7 @@ function compactNodes(net) {
     if (t.fuseTo >= 0) t.fuseTo = remap[t.fuseTo];
   }
   net.root = net.root >= 0 ? remap[net.root] : -1;
+  for (const f of net.fruits) f.node = f.node >= 0 && f.node < remap.length ? remap[f.node] : -1;
   net.head.fill(-1);
   for (let i = 0; i < k; i++) {
     const c = cellAt(net.nx[i], net.ny[i]);

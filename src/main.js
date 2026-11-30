@@ -192,6 +192,7 @@ function frame(now) {
       `spore      ${state ? state.net.spore : '-'}`,
       `edges      ${state ? state.net.edges : 0}  (fusions ${state ? state.net.fusions : 0})`,
       `pieces     ${state ? state.net.pieces ?? 1 : 0}`,
+      `mushrooms  ${state ? state.net.mushrooms ?? 0 : 0}`,
       `tips       ${state ? state.net.tips : 0}  (dormant ${state ? state.net.dormant : 0})`,
       `biomass    ${state ? state.net.pool.toFixed(1) : 0}`,
       `zoom       ${camera.zoom.toFixed(2)}`,
