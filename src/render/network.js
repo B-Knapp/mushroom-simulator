@@ -70,6 +70,9 @@ const RES_EMPTY = [150, 152, 160], RES_FULL = [255, 205, 85];
 const STARVE_FADE = 0.8;
 // Flow below this (biomass per hour) isn't shown as moving.
 const FLOW_MIN = 0.03;
+// Flow view dashes: how many speed bands, and their speeds on screen
+// (pixels per second) from the least flow shown to the most.
+const FLOW_BANDS = 12, DASH_SLOW = 2, DASH_FAST = 28;
 const mixed = (rgb, a) => `rgb(${SOIL_TONE.map((s, i) => Math.round(s + (rgb[i] - s) * a)).join(',')})`;
 // Most the drawn thickness may change in one frame, so it stays smooth at
 // high speed.
@@ -638,7 +641,7 @@ export class NetworkView {
       const len = Math.hypot(bx - ax, by - ay) || 1;
       const fwd = this.Q[e] > 0; // positive flow runs from a to b
       const n = Math.max(1, Math.round(len / 4 * f));
-      const v = (1.5 + 7 * f) / len; // cord lengths per real second
+      const v = (0.6 + 5 * f * f) / len; // cord lengths per real second
       const ph = hash01(this.ids[e] * 2654435761);
       const r = Math.max(0.12, w * 0.28);
       for (let k = 0; k < n; k++) {
@@ -692,7 +695,7 @@ export class NetworkView {
     if (!this.edgeCount || !this.Q) return;
     const z = cam.zoom, sg = this.segs, cp = this.ctrl;
     const x0 = cam.x - 8, y0 = cam.y - 8, x1 = cam.x + cam.vw / z + 8, y1 = cam.y + cam.vh / z + 8;
-    const G = 6, groups = Array.from({ length: G }, () => new Path2D());
+    const G = FLOW_BANDS, groups = Array.from({ length: G }, () => new Path2D());
     for (let e = 0; e < this.edgeCount; e++) {
       const f = this.flowOf(e);
       if (f < 0.05 || this.t1[e] > this.simT) continue;
@@ -708,8 +711,9 @@ export class NetworkView {
       const f = (g + 0.5) / G;
       ctx.strokeStyle = `rgba(${flowColour(f)},0.95)`;
       ctx.lineWidth = Math.max(0.5, (0.8 + 1.4 * f) / z);
-      ctx.setLineDash([4 / z, 6 / z]);
-      ctx.lineDashOffset = -this.flowClock * (12 + 40 * f) / z;
+      ctx.setLineDash([4 / z, 7 / z]);
+      // Speed on screen: a crawl for a trickle, quick in the busiest trunks.
+      ctx.lineDashOffset = -this.flowClock * (DASH_SLOW + (DASH_FAST - DASH_SLOW) * f * f) / z;
       ctx.stroke(groups[g]);
     }
     ctx.setLineDash([]);
