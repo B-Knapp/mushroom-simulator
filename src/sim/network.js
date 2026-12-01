@@ -72,6 +72,8 @@ const D_NEW = 0.55;          // thickness of a new cord
 const D_MIN = 0.3;           // floor thickness with no use
 const D_DIE = 0.4;          // a dead-end cord thinner than this (and old enough) dies
 const D_DIE_INNER = 0.38;
+const INNER_CUTS = 12;     // most wasted inner cords let go per step
+const SPLIT_FED = 4;       // a part may split off only if it holds food at this many points (or its spore)
 const DORMANT_ACT = 0.25;   // below this activity a cord lies dormant (won't waste away)   // a cord between two living parts dies only this thin
 const RETRACT_PER_STEP = 4; // cords a dead branch loses per slow step
 const SETTLE_SPAN = 2;       // columns either side a settling column moves with
@@ -882,28 +884,99 @@ function upkeepAndAdapt(net, minute) {
     if (eD[e] < D_DIE) doomed.push(e);
   }
   // Retreat a few cords per step from each free end (a few units an hour).
+  // A wasted cord in the middle of the network only goes if that doesn't
+  // strand a part with nothing to eat: the fungus doesn't cut such a part
+  // loose, it draws it back in, from its ends, its contents flowing home
+  // through the link, which goes last. (A part on food may split off: it
+  // can live on its own.)
+  let strand = null, inner = 0;
+  const cut = (e) => {
+    // Retracting hyphae are broken down and part of them recycled, into
+    // the node they retract toward (and from there back into the network).
+    const k = net.nComp[ea[e]];
+    const back = (hungryPiece[k] ? HUNGRY_RECYCLE : RECYCLE) * SEG_COST * eLen[e] / SEG;
+    const a = ea[e], b = eb[e];
+    if (nDeg[a] > 1 && nDeg[b] > 1) { S[a] += back / 2; S[b] += back / 2; }
+    else S[nDeg[a] > 1 ? a : b] += back;
+    killEdge(net, e);
+  };
   for (let round = 0; round < RETRACT_PER_STEP && doomed.length; round++) {
     const keep = [];
-    const kill = [];
+    const ends = [];
     for (const e of doomed) {
       if (ea[e] < 0) continue;
       const deadEnd = nDeg[ea[e]] === 1 || nDeg[eb[e]] === 1;
-      if (deadEnd || eD[e] < D_DIE_INNER) kill.push(e); else keep.push(e);
+      if (deadEnd) { ends.push(e); continue; }
+      if (eD[e] >= D_DIE_INNER) { keep.push(e); continue; }
+      // (Each cut changes which links are the last ones, so check afresh
+      // after each, and only a few a step.)
+      if (inner >= INNER_CUTS) { keep.push(e); continue; }
+      if (!strand) strand = strandingLinks(net);
+      if (strand[e]) { keep.push(e); continue; }
+      cut(e);
+      inner++;
+      strand = null;
     }
-    for (const e of kill) {
-      if (ea[e] < 0) continue;
-      // Retracting hyphae are broken down and part of them recycled, into
-      // the node they retract toward (and from there back into the network).
-      const k = net.nComp[ea[e]];
-      const back = (hungryPiece[k] ? HUNGRY_RECYCLE : RECYCLE) * SEG_COST * eLen[e] / SEG;
-      const a = ea[e], b = eb[e];
-      if (nDeg[a] > 1 && nDeg[b] > 1) { S[a] += back / 2; S[b] += back / 2; }
-      else S[nDeg[a] > 1 ? a : b] += back;
-      killEdge(net, e);
-    }
+    for (const e of ends) if (ea[e] >= 0) cut(e);
     doomed.length = 0;
     doomed.push(...keep);
   }
+}
+
+// The links whose loss would strand a part of the network with nothing to
+// eat (no food it holds, no spore; a leaf or two is not enough to live on):
+// bridges in the network whose far side,
+// or near side, holds no food. (Tarjan's bridge-finding, iteratively, with
+// a count of fed nodes under each node of the search tree.)
+function strandingLinks(net) {
+  const N = net.nodeCount, E = net.edgeCount, ea = net.ea, eb = net.eb;
+  const out = new Uint8Array(E);
+  const deg = new Int32Array(N + 1);
+  for (let e = 0; e < E; e++) if (ea[e] >= 0) { deg[ea[e]]++; deg[eb[e]]++; }
+  const off = new Int32Array(N + 1);
+  for (let i = 0; i < N; i++) off[i + 1] = off[i] + deg[i];
+  const fill = off.slice(0, N), adjN = new Int32Array(off[N]), adjE = new Int32Array(off[N]);
+  for (let e = 0; e < E; e++) {
+    if (ea[e] < 0) continue;
+    const a = ea[e], b = eb[e];
+    adjN[fill[a]] = b; adjE[fill[a]++] = e;
+    adjN[fill[b]] = a; adjE[fill[b]++] = e;
+  }
+  const fed = (i) => (net.nX[i] > 0 ? SPLIT_FED : net.nBcap[i] > 0 ? 1 : 0);
+  const disc = new Int32Array(N).fill(-1), low = new Int32Array(N), pe = new Int32Array(N).fill(-1);
+  const sub = new Int32Array(N), it = new Int32Array(N), stack = new Int32Array(N);
+  let time = 0;
+  for (let r = 0; r < N; r++) {
+    if (!net.nAlive[r] || disc[r] >= 0 || deg[r] === 0) continue;
+    const bridges = [];
+    let sp = 0;
+    stack[sp++] = r; disc[r] = low[r] = time++; sub[r] = fed(r); it[r] = off[r];
+    while (sp) {
+      const v = stack[sp - 1];
+      if (it[v] < off[v + 1]) {
+        const k = it[v]++, u = adjN[k], e = adjE[k];
+        if (e === pe[v]) continue;
+        if (disc[u] < 0) {
+          disc[u] = low[u] = time++; sub[u] = fed(u); it[u] = off[u]; pe[u] = e;
+          stack[sp++] = u;
+        } else if (disc[u] < low[v]) low[v] = disc[u];
+      } else {
+        sp--;
+        if (sp) {
+          const p = stack[sp - 1];
+          if (low[v] < low[p]) low[p] = low[v];
+          sub[p] += sub[v];
+          if (low[v] > disc[p]) bridges.push(pe[v], v);
+        }
+      }
+    }
+    const total = sub[r];
+    for (let k = 0; k < bridges.length; k += 2) {
+      const below = sub[bridges[k + 1]];
+      if (below < SPLIT_FED || total - below < SPLIT_FED) out[bridges[k]] = 1;
+    }
+  }
+  return out;
 }
 
 // Well-stocked mycelium sends out new cords: a node that's nearly full,
