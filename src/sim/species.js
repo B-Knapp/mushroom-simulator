@@ -33,8 +33,9 @@ export const SPECIES = [
     dGain: 3.4, dMax: 4.0,
     thin: 0.006,
     topsoil: 6, depthCost: 0.08, skin: 1,
-    // Mainly a wood rotter: wood, twigs and cones; litter is a side dish.
-    eats: { wood: 0.35, leaves: 0.45, twigs: 0.5, cones: 0.45, flowers: 0.4, seeds: 0.15, roots: 0.4 },
+    // A wood rotter: wood, twigs and cones. It passes through the leaf
+    // litter but barely feeds on it (too little to seek out or store).
+    eats: { wood: 0.6, leaves: 0.1, twigs: 0.5, cones: 0.45, flowers: 0.4, seeds: 0.15, roots: 0.4 },
     fruit: {
       on: 'wood',             // fruits from wood near the surface
       season: [170, 268],     // year days: late summer to the end of autumn

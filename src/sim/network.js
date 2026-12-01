@@ -24,7 +24,7 @@ import { AIR, ROCK, WOOD, SOIL, FC } from '../soilTypes.js';
 import { soilTemp } from './environment.js';
 import { startFruiting, stepFruits, fruitSnapshot } from './fruiting.js';
 import { SPECIES, eatRate, SEEKS, foodKind } from './species.js';
-import { isLoose, ROT_PER_YEAR } from './foods.js';
+import { isLoose, ROT_PER_YEAR, FOOD_KINDS } from './foods.js';
 
 // --- Growth ------------------------------------------------------------------
 const SEG = 6;               // world units per segment
@@ -59,6 +59,7 @@ const FOOD_RATE = 0.0035;    // food stock digested per node in food
 const FOOD_YIELD = 6;
 const FULL_DIGEST = 0.1;     // digestion rate while the store is full (surplus respired)
 const VOL_BASE = 0.05;       // reserves a node holds when full, plus...
+const STORE_MIN = 0.3;    // a food is a base to store reserves in only if eaten at least this well
 const VOL_FOOD = 1.0;        // a node in food it's colonized also keeps this much in store (the colony's food base)
 const VOL_PER = 0.028;       // ...this much per unit of cord thickness x length (half of each cord)
 const UPKEEP = 0.00025;      // biomass per unit thickness per segment length
@@ -115,6 +116,7 @@ const GRACE_H = 48;          // young cords can't die
 const SC = 4;                // coarse cell = 4x4 grid cells (16 units)
 const SW = Math.ceil(GW / SC), SH = Math.ceil(GH / SC);
 const SCENT_RANGE = 900;     // units
+const SCENT_FULL = 4;        // food (amount x appetite) in a coarse cell that smells at full strength
 const SCENT_WEIGHT = 6;
 const SCENT_EVERY_H = 12;
 // Fights where rival colonies meet. A tip that runs into a rival's cord
@@ -504,7 +506,13 @@ function volumes(net) {
     net.nBcap[i] = 0;
     if (!net.nAlive[i]) continue;
     const c = cellAt(net.nx[i], net.ny[i]);
-    if (c >= 0 && w.food[c] !== -1 && w.cellStock[c] > 0.02) net.nBcap[i] = VOL_FOOD;
+    // A food base is food this species lives on: a log or branch, a leaf heap
+    // or the leaf carpet if it eats leaves, not a twig, nut or cone it
+    // picks at in passing, nor food it hardly touches. (Storing reserves
+    // all over a colony on every scrap left nothing to haul and no cords
+    // worth thickening.)
+    if (c >= 0 && w.food[c] !== -1 && w.cellStock[c] > 0.02 && !(w.foods[w.food[c]].kind in FOOD_KINDS) &&
+      eatRate(net.nSp[i], w, c) >= STORE_MIN) net.nBcap[i] = VOL_FOOD;
   }
   for (let e = 0; e < net.edgeCount; e++) {
     if (net.ea[e] < 0) continue;
@@ -1077,15 +1085,22 @@ function scentFor(net, sp) {
     const c = cellAt(net.nx[n], net.ny[n]);
     if (c >= 0) mine[c] = 1;
   }
+  // Bigger food smells stronger and further: each coarse cell's food (how
+  // much there is, by how well this species eats it) sets how strong its
+  // smell starts. A log or a leaf heap fills the scent range; a twig or a
+  // nut is only noticed close by.
+  const amt = new Float32Array(SW * SH);
   for (const f of w.foods) {
     if (f.stock <= 0) continue;
     for (const i of f.cells) {
-      if (w.cellStock[i] <= 0.02 || mine[i]) continue;
-      if (eatRate(sp, w, i) < SEEKS) continue;
+      if (w.cellStock[i] <= 0.02 || mine[i] || w.food[i] !== f.id) continue;
+      const r = eatRate(sp, w, i);
+      if (r < SEEKS) continue;
       const x = ((i % GW) / SC) | 0, y = (((i / GW) | 0) / SC) | 0;
-      d[y * SW + x] = 0;
+      amt[y * SW + x] += w.cellStock[i] * r;
     }
   }
+  for (let k = 0; k < amt.length; k++) if (amt[k] > 0) d[k] = SCENT_RANGE * (1 - Math.min(1, amt[k] / SCENT_FULL));
   const o = SC * CELL, dg = o * Math.SQRT2;
   for (let y = 0; y < SH; y++) {
     for (let x = 0; x < SW; x++) {
