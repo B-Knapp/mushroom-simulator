@@ -110,6 +110,22 @@ const SW = Math.ceil(GW / SC), SH = Math.ceil(GH / SC);
 const SCENT_RANGE = 900;     // units
 const SCENT_WEIGHT = 6;
 const SCENT_EVERY_H = 12;
+// Fights where rival colonies meet. A tip that runs into a rival's cord
+// stops there and the two fight it out over the next days, each side
+// paying from the reserves at its end. The stronger (species, how well
+// stocked each end is, and the defender's edge on food it already holds)
+// slowly wins: it kills the loser's cords around the contact, takes half
+// of what they held and grows on through; or the attacker's tip dies. If
+// neither gets anywhere, it's deadlock: both wall off, leaving a lasting
+// line (in wood, a dark zone line).
+const FIGHT_COST = 0.05;     // reserves per hour each side spends fighting
+const FIGHT_RATE = 0.02;     // how fast the balance tips, per hour, at full advantage
+const FIGHT_NOISE = 0.02;
+const DEADLOCK_H = 240;      // undecided this long: deadlock
+const WIN_R = 10;            // radius of mycelium the winner kills
+const HOME_EDGE = 1.5;       // a defender on food it already holds
+const MAX_FIGHTS = 300, MAX_LINES = 500;
+const LINE_LIFE_H = 24 * 360, SOIL_LINE_H = 24 * 60;
 
 export function createNetwork(world) {
   const cap = 4096;
@@ -171,6 +187,9 @@ export function createNetwork(world) {
     fusions: 0,
     fruits: [],      // mushroom clusters (see fruiting.js)
     sporeEvents: [], // spore puffs since the last snapshot (for the renderer)
+    fights: [],      // contacts between rival colonies: fighting, or deadlocked lines
+    nextFightId: 1,
+    fightLog: { won: 0, lost: 0, deadlock: 0 },
     nextFruitId: 1,
     // How tips have ended: fused, lost (their cord died under them), gave up, blocked.
     tipEnds: { fused: 0, lost: 0, gaveUp: 0, blocked: 0 },
@@ -259,13 +278,13 @@ export function stepNetwork(net, rng, minute) {
     // hungry colony has stopped feeding, slows and stalls.
     const supply = Math.min(1, tip.buf / SEG_COST);
     tip.starved = supply < 0.1;
-    tip.rate = tip.dormant || tip.starved ? 0 : SPECIES[tip.sp].speed * f * supply; // units/hour
+    tip.rate = tip.dormant || tip.starved || tip.fight ? 0 : SPECIES[tip.sp].speed * f * supply; // units/hour
     // How long it's been stalled, so brief stalls don't make it flicker.
     tip.idleH = tip.rate === 0 ? (tip.idleH || 0) + dtH : 0;
     // A hungry piece gives up tips that have been stalled for days; their
     // cords, carrying nothing now, then die back and are recycled.
     // A tip that has had no supply for much longer, fed or not, gives up too.
-    if (tip.starved && !tip.dormant && tip.idleH > (tip.unfed ? GIVE_UP_H : STARVE_GIVE_UP_H)) { retireTip(net, tip); net.tipEnds.gaveUp++; continue; }
+    if (!tip.fight && tip.starved && !tip.dormant && tip.idleH > (tip.unfed ? GIVE_UP_H : STARVE_GIVE_UP_H)) { retireTip(net, tip); net.tipEnds.gaveUp++; continue; }
     if (tip.rate === 0) continue;
 
     tip.acc += tip.rate * dtH;
@@ -377,6 +396,7 @@ export function hourlyNetwork(net, rng, minute) {
   if (net.slowSteps % TRANSPORT_EVERY === 0) transport(net);
   moveWater(net);
   sprout(net, rng, minute);
+  fights(net, rng);
   startFruiting(net, rng, minute);
   stepFruits(net, SLOW_H, rng, minute);
   net.slowSteps++;
@@ -979,6 +999,7 @@ export function networkSnapshot(net) {
     nodeX: net.nx.slice(0, net.nodeCount),
     nodeF,
     fruits: fruitSnapshot(net),
+    fights: net.fights.map((f) => ({ id: f.id, x: f.x, y: f.y, ang: f.ang, state: f.state, age: f.ageH, wood: f.wood, spA: f.spA, spB: f.spB })),
     spores: net.sporeEvents.splice(0),
     nodeY: net.ny.slice(0, net.nodeCount),
     nodeSp: net.nSp.slice(0, net.nodeCount),
@@ -1017,6 +1038,8 @@ export function networkStats(net) {
     spore: net.started ? 'germinated' : net.planted.length ? 'waiting' : 'none',
     waiting: net.planted.length,
     bySpecies: speciesCounts(net),
+    fights: net.fights.filter((f) => f.state === 'fight').length,
+    fightLog: { ...net.fightLog },
   };
 }
 
@@ -1243,6 +1266,117 @@ function chooseDirection(net, tip, x, y, rng) {
   return true;
 }
 
+// --- Fights between rival colonies -----------------------------------------
+
+// A tip meeting a rival's cord: start a fight there, unless the front
+// nearby is already fighting or settled (then the tip just turns aside).
+function startFight(net, tip, x, y, j) {
+  if (tip.fight) return true;
+  const live = net.fights.filter((f) => f.state === 'fight').length;
+  if (live >= MAX_FIGHTS) return false;
+  for (const f of net.fights) if (Math.abs(f.x - x) < 8 && Math.abs(f.y - y) < 8) return false;
+  const w = net.world, c = cellAt(net.nx[j], net.ny[j]);
+  const f = {
+    id: net.nextFightId++, a: tip.node, b: j, tip,
+    x: (x + net.nx[j]) / 2, y: (y + net.ny[j]) / 2, ang: tip.ang,
+    spA: net.nSp[tip.node], spB: net.nSp[j],
+    score: 0, ageH: 0, state: 'fight',
+    wood: c >= 0 && w.type[c] === WOOD,
+  };
+  net.fights.push(f);
+  tip.fight = f;
+  return true;
+}
+
+// How hard one end of a fight pushes: its species, how well stocked it
+// is, and (defending) whether it holds food there. It pays for it.
+function fightPush(net, i, home) {
+  const v = net.nV[i] + net.nBcap[i];
+  const full = v > 0 ? Math.max(0, Math.min(1, (net.nS[i] + net.nB[i]) / v)) : 0;
+  const pay = Math.min(FIGHT_COST * SLOW_H, Math.max(0, net.nS[i]));
+  net.nS[i] -= pay;
+  const paid = pay / (FIGHT_COST * SLOW_H);
+  const c = cellAt(net.nx[i], net.ny[i]);
+  const onFood = home && c >= 0 && net.world.food[c] !== -1 && net.world.cellStock[c] > 0;
+  return SPECIES[net.nSp[i]].combat * (0.25 + full) * paid * (onFood ? HOME_EDGE : 1);
+}
+
+function fights(net, rng) {
+  if (!net.fights.length) return;
+  const keep = [];
+  for (const f of net.fights) {
+    f.ageH += SLOW_H;
+    const aOk = f.a >= 0 && net.nAlive[f.a], bOk = f.b >= 0 && net.nAlive[f.b];
+    if (f.state !== 'fight') {
+      // A settled line outlasts the mycelium that made it: in wood the
+      // pigment stays for as long as the wood does (a year here); in soil
+      // the matted band breaks up within a couple of months.
+      if (f.ageH < (f.wood ? LINE_LIFE_H : SOIL_LINE_H)) keep.push(f);
+      continue;
+    }
+    const tip = f.tip;
+    if (!aOk || !tip || tip.dead) { endFight(f); continue; }
+    if (!bOk) { endFight(f); continue; } // the rival withdrew: carry on
+    const sA = fightPush(net, f.a, false), sB = fightPush(net, f.b, true);
+    const bias = sA + sB > 0 ? (sA - sB) / (sA + sB) : 0;
+    f.score += (bias * FIGHT_RATE + (rng() - 0.5) * FIGHT_NOISE) * SLOW_H;
+    if (f.score >= 1) {
+      // The attacker wins: it overruns the rival's mycelium around the
+      // contact, feeds on it, and grows on through.
+      capture(net, f.x, f.y, net.nGen[f.b], f.a);
+      net.fightLog.won++;
+      endFight(f);
+    } else if (f.score <= -1) {
+      // The defender wins: the attacking tip dies, with its last cords.
+      capture(net, f.x, f.y, net.nGen[f.a], f.b, WIN_R / 2);
+      retireTip(net, tip);
+      net.fightLog.lost++;
+      endFight(f);
+    } else if (f.ageH > DEADLOCK_H) {
+      // Deadlock: neither gains ground. Both wall off; the line stays.
+      f.state = 'deadlock';
+      f.ageH = 0;
+      retireTip(net, tip);
+      tip.fight = null;
+      f.tip = null;
+      net.fightLog.deadlock++;
+      keep.push(f);
+    } else keep.push(f);
+  }
+  // (Oldest lines go first if there are too many to keep.)
+  net.fights = keep.length > MAX_LINES ? keep.slice(keep.length - MAX_LINES) : keep;
+}
+
+function endFight(f) {
+  if (f.tip) { f.tip.fight = null; f.tip.blocked = 0; }
+  f.tip = null;
+  f.state = 'done';
+  f.ageH = LINE_LIFE_H; // not kept
+}
+
+// Kill the cords of colony gen within r of (x, y); the winner (node w)
+// takes half of what they held.
+function capture(net, x, y, gen, w, r = WIN_R) {
+  const gx0 = Math.max(0, ((x - r) / CELL) | 0), gx1 = Math.min(GW - 1, ((x + r) / CELL) | 0);
+  const gy0 = Math.max(0, ((y - r) / CELL) | 0), gy1 = Math.min(GH - 1, ((y + r) / CELL) | 0);
+  const hit = [];
+  for (let gy = gy0; gy <= gy1; gy++) for (let gx = gx0; gx <= gx1; gx++) {
+    for (let n = net.head[gy * GW + gx]; n !== -1; n = net.next[n]) {
+      if (!net.nAlive[n] || net.nGen[n] !== gen || net.nX[n] > 0) continue;
+      if (Math.hypot(net.nx[n] - x, net.ny[n] - y) <= r) hit.push(n);
+    }
+  }
+  let loot = 0;
+  for (const n of hit) { loot += net.nS[n] + net.nB[n]; net.nS[n] = 0; net.nB[n] = 0; }
+  if (net.nAlive[w]) net.nS[w] += loot * 0.5;
+  const dead = new Set(hit);
+  for (let e = 0; e < net.edgeCount; e++) {
+    if (net.ea[e] >= 0 && (dead.has(net.ea[e]) || dead.has(net.eb[e]))) killEdge(net, e);
+  }
+  for (const t of net.tips) if (!t.dead && dead.has(t.node)) retireTip(net, t);
+  for (const n of hit) if (net.nAlive[n] && net.nDeg[n] <= 0) killNode(net, n);
+}
+
 // Settle the coming segment, so what's drawn while it grows is exactly
 // where it ends up:
 // - Heading into food, it just grows: nothing stops a tip reaching food.
@@ -1264,6 +1398,7 @@ function planSegment(net, tip, x, y, rng) {
   // A rival colony's cord: they don't fuse. The tip turns away from it, so
   // the two hold a boundary between them.
   if (hit && net.nGen[hit.j] !== net.nGen[tip.node]) {
+    if (startFight(net, tip, x, y, hit.j)) return;
     tip.ang += (rng() < 0.5 ? -1 : 1) * (1.6 + rng() * 0.8);
     tip.blocked++;
     return;
@@ -1472,6 +1607,7 @@ function compactNodes(net) {
   }
   net.root = net.root >= 0 ? remap[net.root] : -1;
   for (const f of net.fruits) f.node = f.node >= 0 && f.node < remap.length ? remap[f.node] : -1;
+  for (const f of net.fights) { f.a = f.a >= 0 ? remap[f.a] : -1; f.b = f.b >= 0 ? remap[f.b] : -1; }
   net.head.fill(-1);
   for (let i = 0; i < k; i++) {
     const c = cellAt(net.nx[i], net.ny[i]);

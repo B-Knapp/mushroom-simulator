@@ -220,6 +220,7 @@ export class NetworkView {
     this.snapMinute = snap.minute;
     this.tips = snap.tips;
     this.planted = snap.planted || [];
+    this.fights = snap.fights || [];
     // Species of each cord (by the node it starts from), as a key offset.
     const NS = snap.nodeSp, spk = new Uint16Array(n);
     if (NS) for (let e = 0; e < n; e++) spk[e] = SPK * NS[a[e]];
@@ -279,7 +280,50 @@ export class NetworkView {
     if (!resourceView) this.drawFans(ctx, cam);
     else this.drawTipLines(ctx, cam);
 
+    if (!flow && !resourceView) this.drawFights(ctx, cam);
     this.drawSpore(ctx, cam.zoom, now);
+  }
+
+  // --- Fights -------------------------------------------------------------------
+
+  // Where rival colonies meet (from the sim's fights). An active fight is
+  // a dense knot of both colonies' threads across the contact, growing
+  // over the days it lasts. A deadlock leaves a lasting wall: in wood a
+  // dark zone line, in soil a pale band of matted threads.
+  drawFights(ctx, cam) {
+    const F = this.fights;
+    if (!F || !F.length) return;
+    const z = cam.zoom;
+    const x0 = cam.x - 20, y0 = cam.y - 20, x1 = cam.x + cam.vw / z + 20, y1 = cam.y + cam.vh / z + 20;
+    ctx.lineCap = 'round';
+    for (const f of F) {
+      if (f.x < x0 || f.x > x1 || f.y < y0 || f.y > y1) continue;
+      const fight = f.state === 'fight';
+      const grow = fight ? Math.min(1, 0.3 + f.age / 120) : 1;
+      // A soil barrage breaks up over the two months it lasts.
+      const fade = !fight && !f.wood ? Math.max(0, 1 - f.age / 1440) : 1;
+      if (fade <= 0.02) continue;
+      const half = (fight ? 3 : 4.5) * grow;
+      const tx = Math.cos(f.ang), ty = Math.sin(f.ang), nx = -ty, ny = tx;
+      let col, a, lw;
+      if (this.speciesView) { col = fight ? [240, 110, 80] : [200, 60, 50]; a = 0.85; lw = 0.9; }
+      else if (!fight && f.wood) { col = [34, 22, 14]; a = 0.8; lw = 0.9; }
+      else {
+        const A = CORD[f.spA] || CORD[0], B = CORD[f.spB] || CORD[0];
+        col = A.map((v, i) => (v + B[i]) / 2);
+        a = 0.45; lw = 0.6;
+      }
+      ctx.strokeStyle = `rgba(${col.join(',')},${a * fade})`;
+      ctx.lineWidth = Math.max(lw, 0.8 / z);
+      // A few short, slightly bowed strands packed across the contact.
+      ctx.beginPath();
+      for (let k = -1; k <= 1; k++) {
+        const h = half * (1 - 0.25 * Math.abs(k)), ox = f.x + tx * k * 0.9, oy = f.y + ty * k * 0.9;
+        ctx.moveTo(ox - nx * h, oy - ny * h);
+        ctx.quadraticCurveTo(ox + tx * 0.8 * (k || 1), oy + ty * 0.8 * (k || 1), ox + nx * h, oy + ny * h);
+      }
+      ctx.stroke();
+    }
   }
 
   // --- Withering --------------------------------------------------------------------

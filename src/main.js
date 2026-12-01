@@ -229,6 +229,7 @@ function frame(now) {
       `mushrooms  ${state ? state.net.mushrooms ?? 0 : 0}`,
       `colonies   ${state ? state.net.colonies ?? 0 : 0}`,
       ...(state && state.net.bySpecies ? state.net.bySpecies.map((c, i) => `  ${SPECIES[i].key.padEnd(9)}${c.colonies} (${c.edges} cords)`) : []),
+      `fights     ${state && state.net.fightLog ? `${state.net.fights} now · won ${state.net.fightLog.won} · lost ${state.net.fightLog.lost} · deadlock ${state.net.fightLog.deadlock}` : 0}`,
       `tips       ${state ? state.net.tips : 0}  (dormant ${state ? state.net.dormant : 0})`,
       `biomass    ${state ? state.net.pool.toFixed(1) : 0}`,
       `zoom       ${camera.zoom.toFixed(2)}`,

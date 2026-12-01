@@ -40,6 +40,9 @@ export const SPECIES = [
       style: 'tuft',          // clusters of yellow caps on curved stems
     },
     // view: its colour in the Species view.
+    // combat: how hard it fights where it meets another colony. Sulphur
+    // tuft is a notably antagonistic cord-former.
+    combat: 1.0,
     look: { cord: [238, 224, 186], view: [236, 196, 64] },
   },
   {
@@ -66,6 +69,9 @@ export const SPECIES = [
     // Its threads run as a fine, felted mat through the litter rather than
     // as single cords: each strand is many hyphae side by side, so even a
     // thin one shows as a soft white line.
+    // A litter fungus: no match for a wood cord-former head on (a guess:
+    // this pairing hasn't been studied), but it holds its own litter.
+    combat: 0.6,
     look: { cord: [224, 232, 242], mat: { alpha: 0.5, width: 0.6 }, view: [132, 168, 236] },
   },
 ];

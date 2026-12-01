@@ -37,6 +37,8 @@ No colony is yours: any number of species can share the ground, each colony livi
 - **Sulphur tuft** (*Hypholoma fasciculare*): a cord-former of dead wood. A few thick cream cords range through the litter and topsoil linking the pieces of wood it rots; tufts of yellow caps on the wood in late summer and autumn.
 - **Clouded agaric** (*Clitocybe nebularis*): a leaf-litter decomposer. A fine white mat of threads that stays in the litter and top of the soil and hardly touches wood; big grey caps from the litter in mid to late autumn.
 
+Where rival colonies meet they fight. A tip that runs into a rival's cord stops, and over the next days the two sides spend reserves at the contact; the stronger (species, how well stocked each end is, and the defender's edge on food it already holds) wins. The winner kills the loser's mycelium around the contact, takes half of what it held and grows on; or the attacking tip dies. If neither gets anywhere it's deadlock: a lasting wall, a dark zone line in wood or a pale band of matted threads in soil. Fights show as small knots across the contact, red in the Species view.
+
 Species are defined as data in `src/sim/species.js`. Showers come on their own, more often in autumn and winter; the Rain button starts an 8-hour shower whenever you like.
 
 ## Layout
