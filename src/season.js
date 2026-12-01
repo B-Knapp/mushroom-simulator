@@ -90,7 +90,7 @@ export function wetness(minute) {
 
 // Leaf fall. Most comes in autumn: LEAF_DROPS drops a week apart from
 // early autumn, LEAF_PATCHES patches each. The rest of the year a little
-// keeps falling (bud scales, flowers, twigs, the odd leaf): TRICKLE_PATCHES
+// keeps falling (the odd leaf, blown in from elsewhere): TRICKLE_PATCHES
 // every TRICKLE_EVERY days. Returns how many patches fall now (once per
 // day; lastDay is the day of the last fall), or 0.
 const LEAF_FIRST = 190, LEAF_EVERY = 7, LEAF_DROPS = 6, LEAF_PATCHES = 7;
@@ -109,4 +109,25 @@ export function leafFall(minute, lastDay) {
 // times a year, more in the stormy wet seasons. Chance on a given day.
 export function windfallChance(minute) {
   return wetness(minute) / 90;
+}
+
+// The rest of what lands through the year (foods.js), as a chance on a
+// given day and how many if it happens:
+//   catkins and bud scales: spring, peaking in early spring
+//   twigs: all year, more in the wet, gusty seasons
+//   nuts and seeds: late summer to mid autumn
+//   cones: autumn into winter
+// The year starts in spring: day 0 spring, 90 summer, 180 autumn, 270 winter.
+function hump(yd, start, end) {
+  if (yd < start || yd > end) return 0;
+  return Math.sin(((yd - start) / (end - start)) * Math.PI);
+}
+export function smallFalls(minute) {
+  const yd = yearDay(minute);
+  return [
+    { kind: 'catkin', chance: 0.35 * hump(yd, 5, 75), count: [1, 3] },
+    { kind: 'twig', chance: 0.12 * wetness(minute), count: [1, 3] },
+    { kind: 'nut', chance: 0.4 * hump(yd, 150, 250), count: [1, 3] },
+    { kind: 'cone', chance: 0.2 * hump(yd, 200, 320), count: [1, 2] },
+  ];
 }

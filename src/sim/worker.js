@@ -4,9 +4,10 @@
 
 import { SIM_DT_MIN, SIM_MIN_PER_SEC_AT_1X, START_MINUTE, ENV_EVERY_TICKS, GW, GH } from '../config.js';
 import { makeRng, subSeed } from '../rng.js';
-import { generateWorld, dropLeaves, dropWood } from './world.js';
+import { generateWorld, dropLeaves, dropWood, dropSmall } from './world.js';
+import { FOOD_KINDS } from './foods.js';
 import { createEnvironment, stepEnvironment, startRain, airTemp, refreshCells } from './environment.js';
-import { leafFall, seasonOf, windfallChance } from '../season.js';
+import { leafFall, seasonOf, windfallChance, smallFalls } from '../season.js';
 import { createNetwork, plantSpore, stepNetwork, hourlyNetwork, networkSnapshot, networkStats, decaySnapshot } from './network.js';
 
 const LOOP_MS = 8;             // how often the loop wakes up
@@ -47,6 +48,7 @@ function createSim(seed) {
     decayHour: -1,
     leafRng: makeRng(subSeed(seed, 'leaves')),
     woodRng: makeRng(subSeed(seed, 'wood')),
+    smallRng: makeRng(subSeed(seed, 'small')),
   };
   s.net.env = env; // (so cords carrying water can wake the rows they change)
   // Warm up without counting toward the visible clock.
@@ -74,6 +76,14 @@ function tick(s) {
     const day = Math.floor(s.minute / 1440);
     if (s.minute >= START_MINUTE && day !== s.lastWoodDay) {
       s.lastWoodDay = day;
+      // Catkins, twigs, nuts and cones, each in its season.
+      const small = [];
+      for (const fall of smallFalls(s.minute)) {
+        if (s.smallRng() >= fall.chance) continue;
+        small.push(...dropSmall(s.world, s.smallRng, fall.kind, s.smallRng.int(fall.count[0], fall.count[1])));
+      }
+      for (const f of small) refreshCells(s.env, f.cells);
+      if (small.length) postMessage({ type: 'smallfall', seed: s.seed, foods: small.map((f) => ({ id: f.id, kind: f.kind, cells: f.cells })) });
       if (s.woodRng() < windfallChance(s.minute)) {
         const f = dropWood(s.world, s.woodRng);
         if (f) {
@@ -100,7 +110,7 @@ function sendWorld(s) {
     crumble: w.crumble,
     rocks: w.rocks,
     sandPolys: w.sandPolys,
-    foods: w.foods.map(({ cells, halo, ...rest }) => rest),
+    foods: w.foods.map(({ cells, halo, haloSrc, ...rest }) => (rest.kind in FOOD_KINDS ? { ...rest, cells } : rest)),
   });
 }
 

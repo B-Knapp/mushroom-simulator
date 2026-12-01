@@ -6,7 +6,7 @@ import { MushroomView } from './render/mushrooms.js';
 import { WORLD_W, WORLD_H, CELL, GW } from './config.js';
 import { Overlays } from './render/overlays.js';
 import { NetworkView } from './render/network.js';
-import { fallenLeaves, drawLeafP, surfaceLine, paintLog } from './render/soil.js';
+import { fallenLeaves, drawLeafP, surfaceLine, paintLog, smallPieces } from './render/soil.js';
 import { makeRng } from './rng.js';
 import { WOOD } from './soilTypes.js';
 import { AIR } from './soilTypes.js';
@@ -125,6 +125,25 @@ export class Renderer {
     }
   }
 
+  // Catkins, twigs, nuts and cones drop in from above and land where they
+  // lie. Light things drift; twigs and cones fall straighter. All the
+  // pieces of one thing fall together.
+  addSmallFall(foods, now) {
+    if (!this.world) return;
+    for (const f of foods) {
+      for (const c of f.cells) this.world.food[c] = f.id;
+      this.world.foods[f.id] = { id: f.id, kind: f.kind };
+      const light = f.kind === 'catkin';
+      const t0 = now + Math.random() * 1500, dur = (light ? 1800 : 900) + Math.random() * 600;
+      const drop = 120 + Math.random() * 140, sway = light ? 6 + Math.random() * 10 : 1.5, ph = Math.random() * 6.3;
+      for (const L of smallPieces(f, f.id * 7919 + 3)) {
+        const o = light ? { L, t0: t0 + Math.random() * 500, dur, drop, sway: sway * (0.6 + Math.random() * 0.8), ph: ph + Math.random() * 3 }
+          : { L, t0, dur, drop, sway, ph, still: true };
+        this.falling.push(o);
+      }
+    }
+  }
+
   drawFalling(ctx, now) {
     if (!this.falling.length) return;
     const landed = [];
@@ -132,8 +151,13 @@ export class Renderer {
       const u = (now - f.t0) / f.dur;
       if (u >= 1) { landed.push(f.L); return false; }
       if (u < 0) return true;
-      const e = 1 - Math.pow(1 - u, 2); // eases out as it lands
       const L = f.L;
+      if (f.still) {
+        // Heavier things: fall, speeding up, without spinning.
+        drawLeafP(ctx, { ...L, x: L.x + Math.sin(f.ph + u * 3) * f.sway * (1 - u), y: L.y - f.drop * (1 - u * u) });
+        return true;
+      }
+      const e = 1 - Math.pow(1 - u, 2); // eases out as it lands
       drawLeafP(ctx, { ...L, x: L.x + Math.sin(f.ph + u * 7) * f.sway * (1 - u),
         y: L.y - f.drop * (1 - e), rot: L.rot + Math.sin(f.ph + u * 5) * 1.2 * (1 - u) });
       return true;

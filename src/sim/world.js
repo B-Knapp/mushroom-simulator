@@ -6,6 +6,7 @@ import { GW, GH, GROUND_ROW } from '../config.js';
 import { AIR, LITTER, LOAM, SAND, CLAY_LOAM, CLAY, ROCK, WOOD, FC } from '../soilTypes.js';
 import { makeRng, subSeed } from '../rng.js';
 import { wave1d, pointInPoly, rectPoly, blobPoly } from '../noise.js';
+import { FOOD_KINDS, isLoose } from './foods.js';
 
 export function generateWorld(seed) {
   const rng = makeRng(subSeed(seed, 'world'));
@@ -181,10 +182,17 @@ export function generateWorld(seed) {
     crumble[i] = 0.4 + ((h >>> 8) & 1023) / 1023 * 0.45;
   }
 
-  return {
+  const w = {
     seed, type, food, cellStock, moisture, nutrient, ground, litterTop, surface,
     foods, rocks, sandPolys, crumble,
   };
+  // Last year's leftovers lying in the litter: twigs, a few cones and nuts.
+  const lrng = makeRng(subSeed(seed, 'leftovers'));
+  dropSmall(w, lrng, 'twig', lrng.int(8, 14));
+  dropSmall(w, lrng, 'cone', lrng.int(2, 5));
+  dropSmall(w, lrng, 'nut', lrng.int(2, 4));
+  for (const f of foods) if (f.kind in FOOD_KINDS) for (const i of f.cells) nutrient[i] = 0;
+  return w;
 
   function fillPoly(poly, fn) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -238,7 +246,7 @@ export function dropLeaves(w, rng, patches = 3) {
         // Free litter, or where earlier fallen leaves (or the last of a
         // rotted branch) have gone.
         const f0 = w.food[i] === -1 ? null : w.foods[w.food[i]];
-        const spent = f0 && (f0.kind === 'fallen' || f0.fell) && (w.cellStock[i] <= 0.02 || (w.crumbled && w.crumbled[i]));
+        const spent = f0 && (isLoose(f0.kind) || f0.fell) && (w.cellStock[i] <= 0.02 || (w.crumbled && w.crumbled[i]));
         if ((w.type[i] === LITTER || (spent && f0.fell)) && (!f0 || spent)) cells.push(i);
       }
     }
@@ -277,7 +285,7 @@ export function dropWood(w, rng) {
       // Anything heaped above the ground here that's still there?
       for (let y = 0; y < w.ground[x]; y++) {
         const i = y * GW + x, fid = w.food[i];
-        if (fid !== -1 && w.foods[fid].kind !== 'fallen' && !(w.gone && w.gone[i]) && w.cellStock[i] > 0.02) { ok = false; break; }
+        if (fid !== -1 && !isLoose(w.foods[fid].kind) && !(w.gone && w.gone[i]) && w.cellStock[i] > 0.02) { ok = false; break; }
       }
     }
     if (!ok) continue;
@@ -307,4 +315,80 @@ export function dropWood(w, rng) {
     return f;
   }
   return null;
+}
+
+// --- Small things that land through the year -------------------------------------
+// (foods.js: catkins and bud scales, twigs, nuts, cones.) Each lies in the
+// top two rows of the litter on cells that are free (no food, or food
+// that's been eaten away), and is its own small food. Returns the new
+// foods (none if there was no room).
+
+// Is litter cell i free for something to land on? Free litter, anything
+// small that's been eaten away, or (for something solid: a twig, cone or
+// nut, which lands on top) fresh fallen leaves, which it then lies on.
+function freeLitter(w, i, solid) {
+  if (w.type[i] !== LITTER) return false;
+  const fid = w.food[i];
+  if (fid === -1) return true;
+  const f0 = w.foods[fid];
+  if (solid && f0.kind === 'fallen') return true;
+  return isLoose(f0.kind) && (w.cellStock[i] <= 0.02 || (w.crumbled && w.crumbled[i]));
+}
+
+function claimCells(w, f, cells) {
+  for (const i of cells) {
+    const old = w.food[i];
+    if (old !== -1) { w.foods[old].stock -= Math.max(0, w.cellStock[i]); w.foods[old].cells = w.foods[old].cells.filter((c) => c !== i); }
+    w.food[i] = f.id; w.cellStock[i] = f.perCell;
+    if (w.crumbled) w.crumbled[i] = 0;
+    if (w.gone) w.gone[i] = 0;
+  }
+  f.cells = cells;
+  w.foods.push(f);
+  buildHalo(w, f);
+}
+
+function newSmall(w, kind) {
+  const K = FOOD_KINDS[kind];
+  return { id: w.foods.length, kind, cells: [], leach: K.leach, perCell: K.perCell };
+}
+
+// One item: a twig (a run of cells along the litter), a cone (two cells
+// wide), a scatter of nuts, or a scatter of catkins and bud scales.
+function dropOne(w, rng, kind) {
+  for (let tries = 0; tries < 20; tries++) {
+    const cx = rng.int(6, GW - 6);
+    const row = (x) => w.litterTop[x] + (rng() < 0.7 ? 0 : 1);
+    let cells = [];
+    if (kind === 'twig' || kind === 'cone') {
+      const n = kind === 'twig' ? rng.int(3, 10) : 2;
+      const r = rng() < 0.7 ? 0 : 1;
+      for (let x = cx; x < Math.min(GW - 2, cx + n); x++) cells.push((w.litterTop[x] + r) * GW + x);
+      if (!cells.every((i) => freeLitter(w, i, true))) continue;
+    } else {
+      // A scatter over a stretch of litter.
+      const n = kind === 'nut' ? rng.int(2, 6) : rng.int(10, 24);
+      const half = kind === 'nut' ? rng.int(4, 9) : rng.int(8, 16);
+      const seen = new Set();
+      for (let k = 0; k < n * 3 && cells.length < n; k++) {
+        const x = Math.min(GW - 2, Math.max(1, cx + rng.int(-half, half)));
+        const i = row(x) * GW + x;
+        if (!seen.has(i) && freeLitter(w, i, kind === 'nut')) { seen.add(i); cells.push(i); }
+      }
+      if (cells.length < Math.min(2, n)) continue;
+    }
+    const f = newSmall(w, kind);
+    claimCells(w, f, cells);
+    return f;
+  }
+  return null;
+}
+
+export function dropSmall(w, rng, kind, count) {
+  const added = [];
+  for (let k = 0; k < count; k++) {
+    const f = dropOne(w, rng, kind);
+    if (f) added.push(f);
+  }
+  return added;
 }

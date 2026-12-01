@@ -1,4 +1,5 @@
 import { WOOD } from '../soilTypes.js';
+import { foodCat } from './foods.js';
 
 // Species: what differs from one fungus to another. Everything here is a
 // setting the simulation reads per colony; what they share (the network,
@@ -32,7 +33,8 @@ export const SPECIES = [
     dGain: 3.4, dMax: 4.0,
     thin: 0.006,
     topsoil: 6, depthCost: 0.08, skin: 1,
-    eats: { wood: 0.35, leaves: 0.7 },  // mainly a wood rotter; litter is a side dish
+    // Mainly a wood rotter: wood, twigs and cones; litter is a side dish.
+    eats: { wood: 0.35, leaves: 0.7, twigs: 0.5, cones: 0.45, flowers: 0.4, seeds: 0.15 },
     fruit: {
       on: 'wood',             // fruits from wood near the surface
       season: [170, 268],     // year days: late summer to the end of autumn
@@ -58,7 +60,8 @@ export const SPECIES = [
     dGain: 1.0, dMax: 1.3,
     thin: 0.01,
     topsoil: 3, depthCost: 0.25, skin: 0.3,
-    eats: { wood: 0.03, leaves: 0.8 },
+    // Soft litter: leaves and spring flowers; barely touches wood.
+    eats: { wood: 0.03, leaves: 0.8, twigs: 0.1, cones: 0.15, flowers: 1.0, seeds: 0.2 },
     fruit: {
       on: 'leaves',           // fruits from the leaf litter it's eating
       season: [215, 290],     // mid to late autumn, into the first frosts
@@ -77,16 +80,19 @@ export const SPECIES = [
 ];
 
 // The food kind a cell's food counts as for eating: wood (the log, buried
-// branches, windfall) or leaves (piles, fallen leaves). null if no food.
+// branches, windfall), leaves (piles, fallen leaves), or one of the small
+// things that land through the year (foods.js). null if no food.
 export function foodKind(world, c) {
-  if (world.food[c] === -1) return null;
-  return world.type[c] === WOOD ? 'wood' : 'leaves';
+  const fid = world.food[c];
+  if (fid === -1) return null;
+  const f = world.foods[fid];
+  return f ? foodCat(f.kind) : world.type[c] === WOOD ? 'wood' : 'leaves';
 }
 
 // How fast a species digests the food in a cell (share of the base rate).
 export function eatRate(sp, world, c) {
   const k = foodKind(world, c);
-  return k ? SPECIES[sp].eats[k] : 0;
+  return k ? SPECIES[sp].eats[k] || 0 : 0;
 }
 
 // Food a species eats well enough to go looking for.
