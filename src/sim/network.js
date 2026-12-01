@@ -23,7 +23,7 @@ import { GW, GH, CELL, WORLD_W, WORLD_H, SIM_DT_MIN, ENV_EVERY_TICKS } from '../
 import { AIR, ROCK, WOOD, SOIL, FC } from '../soilTypes.js';
 import { soilTemp } from './environment.js';
 import { startFruiting, stepFruits, fruitSnapshot } from './fruiting.js';
-import { SPECIES, eatRate, SEEKS } from './species.js';
+import { SPECIES, eatRate, SEEKS, foodKind } from './species.js';
 import { isLoose, ROT_PER_YEAR } from './foods.js';
 
 // --- Growth ------------------------------------------------------------------
@@ -71,7 +71,8 @@ const TREE_EVERY = 6;        // slow steps between rebuilding the solver's spann
 const D_NEW = 0.55;          // thickness of a new cord
 const D_MIN = 0.3;           // floor thickness with no use
 const D_DIE = 0.4;          // a dead-end cord thinner than this (and old enough) dies
-const D_DIE_INNER = 0.38;   // a cord between two living parts dies only this thin
+const D_DIE_INNER = 0.38;
+const DORMANT_ACT = 0.25;   // below this activity a cord lies dormant (won't waste away)   // a cord between two living parts dies only this thin
 const RETRACT_PER_STEP = 4; // cords a dead branch loses per slow step
 const SETTLE_SPAN = 2;       // columns either side a settling column moves with
 const DORMANT_UPKEEP = 0.15;  // share of full upkeep a cord costs while dry or cold mycelium idles
@@ -369,9 +370,12 @@ export function stepNetwork(net, rng, minute) {
 // rots slowly on its own, fungus or not: bacteria, soil animals, weather.
 // What it loses goes into the soil beneath it as nutrients. Once enough of
 // a cell has gone, it crumbles away.
-function rotLoose(net) {
+function rotLoose(net, minute) {
   const w = net.world;
-  const perH = SLOW_H / (360 * 24);
+  // Faster when it's warm, barely at all near freezing (a year's rate at
+  // about 10°C).
+  const T = soilTemp(minute, 0);
+  const perH = (SLOW_H / (360 * 24)) * Math.max(0.05, Math.min(2, T / 10));
   for (const f of w.foods) {
     const rate = ROT_PER_YEAR[f.kind];
     if (!rate || !(f.stock > 0)) continue;
@@ -396,7 +400,7 @@ function rotLoose(net) {
 
 export function hourlyNetwork(net, rng, minute) {
   const w = net.world;
-  rotLoose(net);
+  rotLoose(net, minute);
   // Planted spores germinate once they've been moist and warm for a few hours.
   if (net.planted.length) {
     for (const s of net.planted) {
@@ -766,6 +770,29 @@ function transport(net) {
 
 const eb0 = (net, e) => net.eb[e];
 
+// Nodes of a front species with nothing left to eat around them (within
+// two cells): the trailing edge, to be let go. null if no front species.
+const SENESCE = 0.03, SENESCE_D = 0.2;
+function frontBehind(net) {
+  if (!SPECIES.some((S) => S.front)) return null;
+  const w = net.world;
+  const out = new Uint8Array(net.nodeCount);
+  for (let i = 0; i < net.nodeCount; i++) {
+    if (!net.nAlive[i] || !SPECIES[net.nSp[i]].front) continue;
+    const gx = (net.nx[i] / CELL) | 0, gy = (net.ny[i] / CELL) | 0, sp = net.nSp[i];
+    let food = false;
+    for (let y = Math.max(0, gy - 2); y <= Math.min(GH - 1, gy + 2) && !food; y++) {
+      for (let x = Math.max(0, gx - 2); x <= Math.min(GW - 1, gx + 2); x++) {
+        const c = y * GW + x, fid = w.food[c];
+        if (fid === -1 || w.cellStock[c] < 0.15 * w.foods[fid].perCell) continue;
+        if (eatRate(sp, w, c) >= SEEKS) { food = true; break; }
+      }
+    }
+    out[i] = food ? 0 : 1;
+  }
+  return out;
+}
+
 function upkeepAndAdapt(net, minute) {
   const { ea, eD, eQ, eLen, eBorn } = net;
   // Upkeep: living cords cost something to maintain, paid from the
@@ -820,19 +847,33 @@ function upkeepAndAdapt(net, minute) {
   // its branch retracts with it.
   const tipAt = new Uint8Array(net.nodeCount);
   for (const t of net.tips) if (!t.dead && (t.idleH || 0) < TIP_WAIT_H) tipAt[t.node] = 1;
+  const behind = frontBehind(net);
   const doomed = [];
   for (let e = 0; e < net.edgeCount; e++) {
     if (ea[e] < 0) continue;
     // Thickness follows use.
     const SPe = SPECIES[net.nSp[ea[e]]];
-    const target = Math.min(SPe.dMax, D_MIN + SPe.dGain * Math.sqrt(Math.max(0, Math.abs(net.eU[e]) - Q_IDLE)));
+    let target = Math.min(SPe.dMax, D_MIN + SPe.dGain * Math.sqrt(Math.max(0, Math.abs(net.eU[e]) - Q_IDLE)));
+    // A litter mat lies dormant through a cold or dry spell rather than
+    // wasting away for want of use: an idle strand keeps just above the
+    // point where it would die back, until the weather turns. (A cord-former
+    // lets its thin scouting cords go and keeps its thick ones.)
+    if (SPe.dormant && act[e] < DORMANT_ACT) target = Math.max(target, D_DIE + 0.03);
     // Hyphae in food that's used up are broken down quickly.
     const cm = cellAt((net.nx[ea[e]] + net.nx[eb[e]]) / 2, (net.ny[ea[e]] + net.ny[eb[e]]) / 2);
     const spent = cm >= 0 && w.food[cm] !== -1 && w.cellStock[cm] <= 0.02;
     const pk = net.nComp[ea[e]];
     const idleHungry = hungryPiece[pk] && (Math.abs(eQ[e]) < 0.02 || (net.adrift && net.adrift[pk]));
-    const thin = SPe.thin * (spent ? SPENT_THIN : 1) * (idleHungry ? HUNGRY_THIN : 1) * (spent ? 1 : act[e]);
+    // (Breaking down hyphae is living work too: slow in cold or dry spells.)
+    const thin = SPe.thin * (spent ? SPENT_THIN : 1) * (idleHungry ? HUNGRY_THIN : 1) * act[e];
     eD[e] += (target - eD[e]) * Math.min(1, (target > eD[e] ? THICKEN : thin) * SLOW_H);
+    // A front species lets its old mycelium go once the food around it is
+    // eaten: it withers whatever passes through it.
+    if (behind && SPe.front && behind[ea[e]] && behind[eb[e]] && !tipAt[ea[e]] && !tipAt[eb[e]] &&
+      minute - eBorn[e] > SPe.front.ageH * 60) {
+      // (Ageing is living work: it all but stops in cold or dry spells.)
+      eD[e] += (SENESCE_D - eD[e]) * Math.min(1, SENESCE * act[e] * SLOW_H);
+    }
     if (starving[ea[e]] || starving[eb[e]]) eD[e] *= 1 - 0.02 * SLOW_H;
     // Unused, thin, old cords die back from their free ends: one cord per
     // branch end per step, so a dead branch retracts tip-first. A thin cord
@@ -945,10 +986,18 @@ function scentFor(net, sp) {
   const w = net.world;
   const INF = 1e9;
   const d = new Float32Array(SW * SH).fill(INF);
+  // Food this species hasn't reached yet (another species being there
+  // doesn't stop it smelling it).
+  const mine = new Uint8Array(GW * GH);
+  for (let n = 0; n < net.nodeCount; n++) {
+    if (!net.nAlive[n] || net.nSp[n] !== sp) continue;
+    const c = cellAt(net.nx[n], net.ny[n]);
+    if (c >= 0) mine[c] = 1;
+  }
   for (const f of w.foods) {
     if (f.stock <= 0) continue;
     for (const i of f.cells) {
-      if (w.cellStock[i] <= 0.02 || net.density[i] > 0) continue;
+      if (w.cellStock[i] <= 0.02 || mine[i]) continue;
       if (eatRate(sp, w, i) < SEEKS) continue;
       const x = ((i % GW) / SC) | 0, y = (((i / GW) | 0) / SC) | 0;
       d[y * SW + x] = 0;
@@ -1235,7 +1284,7 @@ function senseScore(net, x, y, sp = 0) {
   const rel = w.moisture[c] / Math.max(0.2, FC[t]);
   let s = 3.0 * w.nutrient[c];
   if (w.food[c] !== -1 && w.cellStock[c] > 0 && eatRate(sp, w, c) >= SEEKS) s += 2.0;
-  s += SCENT_WEIGHT * scentAt(net, x, y, sp);
+  s += SCENT_WEIGHT * (SP.scent ?? 1) * scentAt(net, x, y, sp);
   s += 0.8 * Math.min(1, rel);
   s -= 1.1 * SOIL[t].resist;
   s -= 0.35 * Math.min(6, net.density[c]);
@@ -1327,7 +1376,12 @@ function fightPush(net, i, home) {
   const paid = pay / (FIGHT_COST * SLOW_H);
   const c = cellAt(net.nx[i], net.ny[i]);
   const onFood = home && c >= 0 && net.world.food[c] !== -1 && net.world.cellStock[c] > 0;
-  return SPECIES[net.nSp[i]].combat * (0.25 + full) * paid * (onFood ? HOME_EDGE : 1);
+  // A species fighting on its own ground (a litter fungus in the litter)
+  // is the harder to shift: it's in its element, and it has made the
+  // litter its own.
+  const S = SPECIES[net.nSp[i]];
+  const own = S.strongOn && c >= 0 && foodKind(net.world, c) === S.strongOn.food ? S.strongOn.x : 1;
+  return S.combat * own * (0.25 + full) * paid * (onFood ? HOME_EDGE : 1);
 }
 
 function fights(net, rng) {

@@ -34,7 +34,7 @@ export const SPECIES = [
     thin: 0.006,
     topsoil: 6, depthCost: 0.08, skin: 1,
     // Mainly a wood rotter: wood, twigs and cones; litter is a side dish.
-    eats: { wood: 0.35, leaves: 0.7, twigs: 0.5, cones: 0.45, flowers: 0.4, seeds: 0.15, roots: 0.4 },
+    eats: { wood: 0.35, leaves: 0.45, twigs: 0.5, cones: 0.45, flowers: 0.4, seeds: 0.15, roots: 0.4 },
     fruit: {
       on: 'wood',             // fruits from wood near the surface
       season: [170, 268],     // year days: late summer to the end of autumn
@@ -55,11 +55,22 @@ export const SPECIES = [
     // the litter as a front, eating the leaves as it goes; the old middle
     // dies back behind it. Hardly touches wood. Fruits late, singly or in
     // loose groups along the front (the rings it's known for).
-    speed: 2.2,
-    branch: 0.12, fedBranch: 3,
+    speed: 1.2,
+    // Branches hard where it's feeding: a dense mat just behind the front.
+    branch: 0.12, fedBranch: 6,
     dGain: 1.0, dMax: 1.3,
     thin: 0.01,
     topsoil: 3, depthCost: 0.25, skin: 0.3,
+    // Hardly follows the smell of food further off: it eats what the front
+    // reaches.
+    scent: 0.4,
+    // A moving front: mycelium more than ageH hours old with nothing left
+    // to eat around it dies back, its reserves going forward to the edge.
+    // (Field colonies advance as a band 30-40 cm wide with a trailing edge
+    // of grey, used mycelium: Dowson et al. 1989.)
+    front: { ageH: 360 },
+    // Its fine mat sits out cold and dry spells dormant in the litter.
+    dormant: true,
     // Soft litter: leaves and spring flowers; barely touches wood.
     eats: { wood: 0.03, leaves: 0.8, twigs: 0.1, cones: 0.15, flowers: 1.0, seeds: 0.2, roots: 0.1 },
     fruit: {
@@ -75,6 +86,8 @@ export const SPECIES = [
     // A litter fungus: no match for a wood cord-former head on (a guess:
     // this pairing hasn't been studied), but it holds its own litter.
     combat: 0.6,
+    // ...but in the leaf litter, where it lives, it's much harder to shift.
+    strongOn: { food: 'leaves', x: 1.8 },
     look: { cord: [224, 232, 242], mat: { alpha: 0.5, width: 0.6 }, view: [132, 168, 236] },
   },
 ];
