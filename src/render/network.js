@@ -68,6 +68,7 @@ const SOIL_TONE = [58, 41, 31];
 // SPK * its species on top of the rest.
 const CORD = SPECIES.map((S) => S.look.cord);
 const MAT = SPECIES.map((S) => S.look.mat || null);
+const VIEW = SPECIES.map((S) => S.look.view || S.look.cord);
 const SPK = 4000;
 // Resource view: cords by how full of reserves they are.
 const RES_EMPTY = [150, 152, 160], RES_FULL = [255, 205, 85];
@@ -90,6 +91,7 @@ export class NetworkView {
     this.cctx = this.cache.getContext('2d');
     this.lastNow = 0;
     this.flowView = false;
+    this.speciesView = false; // each colony coloured by its species
     this.flowClock = 0;
     this.clear();
   }
@@ -241,11 +243,11 @@ export class NetworkView {
       const camKey = `${cam.x},${cam.y},${cam.zoom}`;
       if (camKey !== this.lastCamKey) { this.lastCamKey = camKey; this.camMovedT = now; }
       const moving = now - (this.camMovedT || 0) < 140;
-      const key = `${camKey},${resourceView},${flow},${W},${H}`;
+      const key = `${camKey},${resourceView},${flow},${this.speciesView},${W},${H}`;
       // Big networks are re-cached less often; tips and glow stay live.
       const every = Math.min(1200, Math.max(CACHE_MS, this.edgeCount / 15));
       const stale = key !== this.cacheKey;
-      const view = resourceView ? 'res' : flow ? 'flow' : 'normal';
+      const view = resourceView ? 'res' : flow ? 'flow' : this.speciesView ? 'species' : 'normal';
       const needs = !this.cacheCam || this.cacheView !== view || this.cache.width !== W || this.cache.height !== H ||
         (stale && !moving) || (!stale && this.dirty && now - (this.cacheT || 0) > every) ||
         (!moving && this.liveCount > 2500 && now - (this.cacheT || 0) > CACHE_MS * 3) ||
@@ -437,6 +439,15 @@ export class NetworkView {
       // fullness).
       const col = RES_EMPTY.map((v, i) => Math.round(v + (RES_FULL[i] - v) * wf));
       c.strokeStyle = `rgba(${col[0]},${col[1]},${col[2]},${Math.min(1, 0.45 + 0.55 * wf)})`;
+      c.lineWidth = Math.max(LW[lv], (0.8 + 0.01 * lv) / z);
+      c.stroke(path);
+      return;
+    }
+    if (this.speciesView) {
+      // Species view: each species in its own strong colour; failing
+      // cords fade toward grey.
+      const col = (VIEW[sp] || VIEW[0]).map((v, i) => Math.round(v + ([120, 120, 120][i] - v) * wf));
+      c.strokeStyle = `rgba(${col.join(',')},${(wood ? 0.6 : 0.95) * (1 - 0.4 * wf)})`;
       c.lineWidth = Math.max(LW[lv], (0.8 + 0.01 * lv) / z);
       c.stroke(path);
       return;
@@ -783,7 +794,7 @@ export class NetworkView {
   drawSpore(ctx, z, now) {
     const pulse = (Math.sin(now / 400) + 1) / 2;
     for (const s of this.planted) {
-      const c = (CORD[s.sp] || CORD[0]).join(',');
+      const c = ((this.speciesView ? VIEW : CORD)[s.sp] || CORD[0]).join(',');
       ctx.fillStyle = `rgba(${c},0.95)`;
       ctx.beginPath();
       ctx.arc(s.x, s.y, Math.max(1.6, 2.5 / z), 0, Math.PI * 2);

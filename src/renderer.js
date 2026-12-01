@@ -24,6 +24,7 @@ export class Renderer {
     this.mushrooms = new MushroomView();
     this.resourceView = false;
     this.flowView = false;
+    this.speciesView = false;
     this.falling = [];
     this.rainDrops = makeRain();
   }
@@ -171,8 +172,8 @@ export class Renderer {
     this.mushrooms.draw(ctx, cam, dtM, this.topAt);
     this.mushrooms.drawPuffs(ctx, now);
 
-    if (this.flowView && !this.resourceView) {
-      // Flow view: the world dimmed so the coloured cords read clearly.
+    if ((this.flowView || this.speciesView) && !this.resourceView) {
+      // Flow and Species views: the world dimmed so the coloured cords read clearly.
       ctx.fillStyle = 'rgba(8,8,10,0.72)';
       ctx.fillRect(0, 0, WORLD_W, WORLD_H);
     } else if (this.resourceView) {
@@ -199,12 +200,13 @@ export class Renderer {
     this.dayAmp = this.dayAmp === undefined ? ampTarget : this.dayAmp + (ampTarget - this.dayAmp) * Math.min(1, dtR * 2);
     const raw = state ? nightFactor(state.minute) : 0;
     const night = NIGHT_MEAN + (raw - NIGHT_MEAN) * this.dayAmp;
-    if (!this.resourceView && !this.flowView && night > 0.01 && this.sky) {
+    if (!this.resourceView && !this.flowView && !this.speciesView && night > 0.01 && this.sky) {
       ctx.fillStyle = `rgba(6,9,18,${0.5 * night})`;
       ctx.fill(this.sky);
     }
 
     this.network.flowView = this.flowView;
+    this.network.speciesView = this.speciesView;
     this.network.draw(ctx, cam, this.resourceView, now, dpr, state ? state.speed : 0, night, state);
 
     if (state && state.raining) this.drawRain(state, now);

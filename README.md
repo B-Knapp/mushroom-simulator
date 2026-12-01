@@ -26,6 +26,7 @@ Then open http://localhost:8000. Add `?seed=1234` to load a specific world.
 | 1 / 2 / 3 | 1× / 10× / 100× speed |
 | F | Fit the world to the screen |
 | R | Resource view (moisture in blue, nutrients in amber; cords gold where full of reserves, grey where empty) |
+| S | Species view (each colony coloured by its species, with a legend) |
 | V | Flow view (how much each cord carries: blue little, green some, orange most; dashes run downstream) |
 | ` | Toggle the debug overlay |
 

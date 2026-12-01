@@ -39,7 +39,8 @@ export const SPECIES = [
       temp: [5, 17],          // °C near the surface
       style: 'tuft',          // clusters of yellow caps on curved stems
     },
-    look: { cord: [236, 226, 206] },
+    // view: its colour in the Species view.
+    look: { cord: [238, 224, 186], view: [236, 196, 64] },
   },
   {
     key: 'clouded',
@@ -65,7 +66,7 @@ export const SPECIES = [
     // Its threads run as a fine, felted mat through the litter rather than
     // as single cords: each strand is many hyphae side by side, so even a
     // thin one shows as a soft white line.
-    look: { cord: [232, 235, 238], mat: { alpha: 0.5, width: 0.6 } },
+    look: { cord: [224, 232, 242], mat: { alpha: 0.5, width: 0.6 }, view: [132, 168, 236] },
   },
 ];
 

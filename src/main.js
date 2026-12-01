@@ -66,18 +66,31 @@ function togglePause() {
 // ---- Views ----
 
 function setResourceView(on) {
-  if (on) setFlowView(false);
+  if (on) { setFlowView(false); setSpeciesView(false); }
   renderer.resourceView = on;
   resBtn.classList.toggle('active', on);
   legendEl.classList.toggle('hidden', !on);
 }
 
 function setFlowView(on) {
-  if (on) setResourceView(false);
+  if (on) { setResourceView(false); setSpeciesView(false); }
   renderer.flowView = on;
   flowBtn.classList.toggle('active', on);
   flowLegendEl.classList.toggle('hidden', !on);
 }
+
+// Species view: each colony in its species' colour, the world dimmed.
+const speciesBtn = document.getElementById('speciesView');
+const speciesLegendEl = document.getElementById('speciesLegend');
+speciesLegendEl.innerHTML = '<span>Species</span>' + SPECIES.map((S) =>
+  `<span><i class="sw" style="background:rgb(${(S.look.view || S.look.cord).join(',')})"></i>${S.name}</span>`).join('');
+function setSpeciesView(on) {
+  if (on) { setResourceView(false); setFlowView(false); }
+  renderer.speciesView = on;
+  speciesBtn.classList.toggle('active', on);
+  speciesLegendEl.classList.toggle('hidden', !on);
+}
+speciesBtn.addEventListener('click', () => setSpeciesView(!renderer.speciesView));
 
 // ---- Planting ----
 
@@ -140,6 +153,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'f' || e.key === 'F') camera.fit();
   else if (e.key === 'r' || e.key === 'R') setResourceView(!renderer.resourceView);
   else if (e.key === 'v' || e.key === 'V') setFlowView(!renderer.flowView);
+  else if (e.key === 's' || e.key === 'S') setSpeciesView(!renderer.speciesView);
   else if (e.key === '`') debugEl.classList.toggle('hidden');
 });
 
