@@ -186,12 +186,14 @@ export function generateWorld(seed) {
     seed, type, food, cellStock, moisture, nutrient, ground, litterTop, surface,
     foods, rocks, sandPolys, crumble,
   };
-  // Last year's leftovers lying in the litter: twigs, a few cones and nuts.
+  // Last year's leftovers lying in the litter: a thin, half-rotted carpet
+  // of last autumn's leaves, twigs, a few cones and nuts.
   const lrng = makeRng(subSeed(seed, 'leftovers'));
+  for (let k = 0; k < 4; k++) dropCarpet(w, lrng, 0.3, 0.45);
   dropSmall(w, lrng, 'twig', lrng.int(8, 14));
   dropSmall(w, lrng, 'cone', lrng.int(2, 5));
   dropSmall(w, lrng, 'nut', lrng.int(2, 4));
-  for (const f of foods) if (f.kind in FOOD_KINDS) for (const i of f.cells) nutrient[i] = 0;
+  for (const f of foods) if (f.kind in FOOD_KINDS || f.carpet) for (const i of f.cells) nutrient[i] = 0;
   return w;
 
   function fillPoly(poly, fn) {
@@ -335,6 +337,15 @@ function freeLitter(w, i, solid) {
   return isLoose(f0.kind) && (w.cellStock[i] <= 0.02 || (w.crumbled && w.crumbled[i]));
 }
 
+// Is soil cell i free for a dead root?
+function freeSoil(w, i) {
+  const t = w.type[i];
+  if (t === AIR || t === ROCK || t === WOOD || t === LITTER) return false;
+  const fid = w.food[i];
+  if (fid === -1) return true;
+  return isLoose(w.foods[fid].kind) && (w.cellStock[i] <= 0.02 || (w.crumbled && w.crumbled[i]));
+}
+
 function claimCells(w, f, cells) {
   for (const i of cells) {
     const old = w.food[i];
@@ -360,7 +371,16 @@ function dropOne(w, rng, kind) {
     const cx = rng.int(6, GW - 6);
     const row = (x) => w.litterTop[x] + (rng() < 0.7 ? 0 : 1);
     let cells = [];
-    if (kind === 'twig' || kind === 'cone') {
+    if (kind === 'root') {
+      // A short dead root a little way into the topsoil, angling down.
+      const depth = rng.int(2, 14), n = rng.int(2, 5), dx = rng() < 0.5 ? -1 : 1;
+      for (let k = 0; k < n; k++) {
+        const x = cx + (rng() < 0.6 ? k * dx : 0), y = w.ground[Math.min(GW - 1, Math.max(0, x))] + depth + k;
+        if (x < 1 || x >= GW - 1 || y >= GH) break;
+        cells.push(y * GW + x);
+      }
+      if (cells.length < 2 || !cells.every((i) => freeSoil(w, i))) continue;
+    } else if (kind === 'twig' || kind === 'cone') {
       const n = kind === 'twig' ? rng.int(3, 10) : 2;
       const r = rng() < 0.7 ? 0 : 1;
       for (let x = cx; x < Math.min(GW - 2, cx + n); x++) cells.push((w.litterTop[x] + r) * GW + x);
@@ -391,4 +411,45 @@ export function dropSmall(w, rng, kind, count) {
     if (f) added.push(f);
   }
   return added;
+}
+
+// --- The leaf carpet --------------------------------------------------------------
+// Leaves cover the whole floor, not just heaps. Each autumn drop lands
+// across a wide stretch of the world (share of its width) on the top rows
+// of the litter: on bare litter, on what's left of last year's leaves
+// (topping it up), on eaten-away twigs and the like. It doesn't bury the
+// leaf heaps, the wood, or small things still there. Returns the new food,
+// or null.
+export const CARPET_ROWS = 2;
+export function dropCarpet(w, rng, share, fresh = 1.0) {
+  const span = Math.round(GW * share);
+  const x0 = rng.int(0, GW - 1);
+  const cells = [], stock = [];
+  for (let k = 0; k < span; k++) {
+    const x = (x0 + k) % GW;
+    // Patchy edges and gaps: wind drops more in some places than others.
+    if (rng() < 0.08) continue;
+    const rows = CARPET_ROWS + (rng() < 0.3 ? 1 : 0);
+    for (let y = w.litterTop[x]; y < Math.min(w.ground[x], w.litterTop[x] + rows); y++) {
+      const i = y * GW + x;
+      if (w.type[i] !== LITTER) continue;
+      const fid = w.food[i];
+      let left = 0;
+      if (fid !== -1) {
+        const f0 = w.foods[fid];
+        const spent = w.cellStock[i] <= 0.02 || (w.crumbled && w.crumbled[i]);
+        if (f0.kind === 'fallen') left = spent ? 0 : Math.max(0, w.cellStock[i]);
+        else if (!(isLoose(f0.kind) && spent)) continue;
+      }
+      cells.push(i);
+      stock.push(Math.min(1.0, left + fresh));
+    }
+  }
+  if (!cells.length) return null;
+  const f = { id: w.foods.length, kind: 'fallen', cx: x0 + span / 2, half: span / 2, cells: [], leach: 0.0004, perCell: 1.0, carpet: true };
+  claimCells(w, f, cells);
+  cells.forEach((i, k) => { w.cellStock[i] = stock[k]; });
+  f.stock = stock.reduce((a, b) => a + b, 0);
+  f.initialStock = f.stock;
+  return f;
 }

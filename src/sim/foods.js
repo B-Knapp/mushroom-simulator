@@ -21,7 +21,15 @@ export const FOOD_KINDS = {
   nut: { cat: 'seeds', perCell: 1.4, leach: 0.00012 },
   // Cones in autumn and winter: tough, woody, long-lasting.
   cone: { cat: 'cones', perCell: 1.0, leach: 0.0002 },
+  // Dead fine roots in the topsoil, from spring into summer, when trees
+  // shed the roots they grew the year before.
+  root: { cat: 'roots', perCell: 0.6, leach: 0.0005 },
 };
+
+// How much of each loose food rots away on its own in a year (bacteria,
+// soil animals, weather), turning into nutrients in the soil beneath:
+// fallen leaves lose about 40% a year, the rest as their makeup suggests.
+export const ROT_PER_YEAR = { fallen: 0.4, catkin: 2.5, twig: 0.15, nut: 0.25, cone: 0.1, root: 0.5 };
 
 // What each food on the map counts as.
 const CAT = { log: 'wood', branch: 'wood', leaves: 'leaves', fallen: 'leaves' };

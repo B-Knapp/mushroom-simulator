@@ -24,7 +24,7 @@ import { AIR, ROCK, WOOD, SOIL, FC } from '../soilTypes.js';
 import { soilTemp } from './environment.js';
 import { startFruiting, stepFruits, fruitSnapshot } from './fruiting.js';
 import { SPECIES, eatRate, SEEKS } from './species.js';
-import { isLoose } from './foods.js';
+import { isLoose, ROT_PER_YEAR } from './foods.js';
 
 // --- Growth ------------------------------------------------------------------
 const SEG = 6;               // world units per segment
@@ -365,10 +365,38 @@ export function stepNetwork(net, rng, minute) {
   if (tips.length > 64 && tips.length > active * 2) net.tips = tips.filter((t) => !t.dead);
 }
 
+// Loose food on the floor (the leaf carpet, twigs, nuts, cones, dead roots)
+// rots slowly on its own, fungus or not: bacteria, soil animals, weather.
+// What it loses goes into the soil beneath it as nutrients. Once enough of
+// a cell has gone, it crumbles away.
+function rotLoose(net) {
+  const w = net.world;
+  const perH = SLOW_H / (360 * 24);
+  for (const f of w.foods) {
+    const rate = ROT_PER_YEAR[f.kind];
+    if (!rate || !(f.stock > 0)) continue;
+    const loss = f.perCell * rate * perH;
+    for (const c of f.cells) {
+      if (w.food[c] !== f.id || w.cellStock[c] <= 0) continue;
+      const d = Math.min(w.cellStock[c], loss);
+      w.cellStock[c] -= d;
+      f.stock -= d;
+      // Into the first soil cell beneath it.
+      const x = c % GW;
+      let y = Math.max((c / GW) | 0, w.ground[x]);
+      while (y < GH - 1 && w.food[y * GW + x] !== -1) y++;
+      const j = y * GW + x, t = w.type[j];
+      if (t !== ROCK && t !== AIR && t !== WOOD) w.nutrient[j] = Math.min(1, w.nutrient[j] + d);
+      if (!w.crumbled[c] && 1 - w.cellStock[c] / f.perCell > w.crumble[c]) w.crumbled[c] = 1;
+    }
+  }
+}
+
 // --- Slow step: germination, feeding, transport, upkeep, adaptation ----------------------------
 
 export function hourlyNetwork(net, rng, minute) {
   const w = net.world;
+  rotLoose(net);
   // Planted spores germinate once they've been moist and warm for a few hours.
   if (net.planted.length) {
     for (const s of net.planted) {

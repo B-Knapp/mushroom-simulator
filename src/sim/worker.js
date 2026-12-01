@@ -4,10 +4,10 @@
 
 import { SIM_DT_MIN, SIM_MIN_PER_SEC_AT_1X, START_MINUTE, ENV_EVERY_TICKS, GW, GH } from '../config.js';
 import { makeRng, subSeed } from '../rng.js';
-import { generateWorld, dropLeaves, dropWood, dropSmall } from './world.js';
+import { generateWorld, dropLeaves, dropWood, dropSmall, dropCarpet } from './world.js';
 import { FOOD_KINDS } from './foods.js';
 import { createEnvironment, stepEnvironment, startRain, airTemp, refreshCells } from './environment.js';
-import { leafFall, seasonOf, windfallChance, smallFalls } from '../season.js';
+import { leafFall, seasonOf, windfallChance, smallFalls, autumnDrop, CARPET_SHARE } from '../season.js';
 import { createNetwork, plantSpore, stepNetwork, hourlyNetwork, networkSnapshot, networkStats, decaySnapshot } from './network.js';
 
 const LOOP_MS = 8;             // how often the loop wakes up
@@ -68,9 +68,13 @@ function tick(s) {
     const patches = leafFall(s.minute, s.lastLeafDay);
     if (patches) {
       s.lastLeafDay = Math.floor(s.minute / 1440);
-      const added = dropLeaves(s.world, s.leafRng, patches);
+      // In autumn the leaves come down as a carpet over a wide stretch of
+      // the floor (two strips a drop); the rest of the year, a few patches.
+      const added = autumnDrop(s.minute)
+        ? [dropCarpet(s.world, s.leafRng, CARPET_SHARE / 2), dropCarpet(s.world, s.leafRng, CARPET_SHARE / 2)].filter(Boolean)
+        : dropLeaves(s.world, s.leafRng, patches);
       for (const f of added) refreshCells(s.env, f.cells);
-      if (added.length) postMessage({ type: 'leaffall', seed: s.seed, foods: added.map((f) => ({ id: f.id, cells: f.cells })) });
+      if (added.length) postMessage({ type: 'leaffall', seed: s.seed, foods: added.map((f) => ({ id: f.id, cells: f.cells, carpet: !!f.carpet })) });
     }
     // Windfall: once a day, a chance that a dead branch or trunk comes down.
     const day = Math.floor(s.minute / 1440);
@@ -110,7 +114,7 @@ function sendWorld(s) {
     crumble: w.crumble,
     rocks: w.rocks,
     sandPolys: w.sandPolys,
-    foods: w.foods.map(({ cells, halo, haloSrc, ...rest }) => (rest.kind in FOOD_KINDS ? { ...rest, cells } : rest)),
+    foods: w.foods.map(({ cells, halo, haloSrc, ...rest }) => (rest.kind in FOOD_KINDS || rest.carpet ? { ...rest, cells: cells.filter((c) => w.food[c] === rest.id) } : rest)),
   });
 }
 

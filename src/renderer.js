@@ -42,6 +42,7 @@ export class Renderer {
     this.world = world;
     this.base = baked.base;
     this.foodLayer = baked.food;
+    this.foodLayer.world = world;
     this.overlays.setWorld(world, baked.food);
     this.network.setWorld(world);
     this.assets = baked.assets || {};
@@ -118,9 +119,13 @@ export class Renderer {
     let seed = 1;
     for (const f of foods) {
       for (const c of f.cells) this.world.food[c] = f.id;
-      for (const L of fallenLeaves(this.world, f.cells, f.id * 7919 + seed++)) {
+      this.world.foods[f.id] = { id: f.id, kind: 'fallen', carpet: f.carpet };
+      // A carpet is a lot of leaves: only some are drawn falling (the
+      // rest just land, unseen, at the same sort of time).
+      const show = f.carpet ? 0.3 : 1;
+      for (const L of fallenLeaves(this.world, f.cells, f.id * 7919 + seed++, 0.7, f.id)) {
         this.falling.push({ L, t0: now + Math.random() * 1500, dur: 1800 + Math.random() * 1600,
-          drop: 120 + Math.random() * 140, sway: 6 + Math.random() * 10, ph: Math.random() * 6.3 });
+          drop: 120 + Math.random() * 140, sway: 6 + Math.random() * 10, ph: Math.random() * 6.3, hidden: Math.random() >= show });
       }
     }
   }
@@ -133,6 +138,11 @@ export class Renderer {
     for (const f of foods) {
       for (const c of f.cells) this.world.food[c] = f.id;
       this.world.foods[f.id] = { id: f.id, kind: f.kind };
+      if (f.kind === 'root') {
+        // Dead roots don't fall: they're just there in the soil.
+        this.foodLayer.addLeaves(smallPieces(f, f.id * 7919 + 3));
+        continue;
+      }
       const light = f.kind === 'catkin';
       const t0 = now + Math.random() * 1500, dur = (light ? 1800 : 900) + Math.random() * 600;
       const drop = 120 + Math.random() * 140, sway = light ? 6 + Math.random() * 10 : 1.5, ph = Math.random() * 6.3;
@@ -150,7 +160,7 @@ export class Renderer {
     this.falling = this.falling.filter((f) => {
       const u = (now - f.t0) / f.dur;
       if (u >= 1) { landed.push(f.L); return false; }
-      if (u < 0) return true;
+      if (u < 0 || f.hidden) return true;
       const L = f.L;
       if (f.still) {
         // Heavier things: fall, speeding up, without spinning.

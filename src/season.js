@@ -95,6 +95,14 @@ export function wetness(minute) {
 // day; lastDay is the day of the last fall), or 0.
 const LEAF_FIRST = 190, LEAF_EVERY = 7, LEAF_DROPS = 6, LEAF_PATCHES = 7;
 const TRICKLE_EVERY = 10, TRICKLE_PATCHES = 2;
+// Whether today's leaf fall is one of the autumn drops (a carpet over a
+// wide stretch of the floor) rather than the trickle (a few patches).
+export function autumnDrop(minute) {
+  const k = yearDay(minute) - LEAF_FIRST;
+  return k >= 0 && k < LEAF_EVERY * LEAF_DROPS;
+}
+export const CARPET_SHARE = 0.35; // of the world's width, per autumn drop
+
 export function leafFall(minute, lastDay) {
   if (minute < 0) return 0;
   const day = Math.floor(minute / 1440);
@@ -129,5 +137,6 @@ export function smallFalls(minute) {
     { kind: 'twig', chance: 0.12 * wetness(minute), count: [1, 3] },
     { kind: 'nut', chance: 0.4 * hump(yd, 150, 250), count: [1, 3] },
     { kind: 'cone', chance: 0.2 * hump(yd, 200, 320), count: [1, 2] },
+    { kind: 'root', chance: 0.35 * hump(yd, 20, 170), count: [1, 3] },
   ];
 }

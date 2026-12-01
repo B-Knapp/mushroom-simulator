@@ -34,7 +34,7 @@ export const SPECIES = [
     thin: 0.006,
     topsoil: 6, depthCost: 0.08, skin: 1,
     // Mainly a wood rotter: wood, twigs and cones; litter is a side dish.
-    eats: { wood: 0.35, leaves: 0.7, twigs: 0.5, cones: 0.45, flowers: 0.4, seeds: 0.15 },
+    eats: { wood: 0.35, leaves: 0.7, twigs: 0.5, cones: 0.45, flowers: 0.4, seeds: 0.15, roots: 0.4 },
     fruit: {
       on: 'wood',             // fruits from wood near the surface
       season: [170, 268],     // year days: late summer to the end of autumn
@@ -61,7 +61,7 @@ export const SPECIES = [
     thin: 0.01,
     topsoil: 3, depthCost: 0.25, skin: 0.3,
     // Soft litter: leaves and spring flowers; barely touches wood.
-    eats: { wood: 0.03, leaves: 0.8, twigs: 0.1, cones: 0.15, flowers: 1.0, seeds: 0.2 },
+    eats: { wood: 0.03, leaves: 0.8, twigs: 0.1, cones: 0.15, flowers: 1.0, seeds: 0.2, roots: 0.1 },
     fruit: {
       on: 'leaves',           // fruits from the leaf litter it's eating
       season: [215, 290],     // mid to late autumn, into the first frosts

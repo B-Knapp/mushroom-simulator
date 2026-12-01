@@ -64,8 +64,12 @@ export function bakeWorld(w, assets = {}) {
   for (const f of w.foods) if (f.kind === 'log') paintLog(wctx, rng, f, assets);
   const leaves = pileLeaves(rng, w, typeAt);
   // Last year's twigs, cones and nuts already lying in the litter.
+  // Last autumn's leaves, half rotted, carpeting the floor.
+  for (const f of w.foods) if (f.carpet && f.cells) leaves.push(...fallenLeaves(w, f.cells, f.id * 7919 + 1, 0.25, f.id));
   for (const f of w.foods) if (f.kind in FOOD_KINDS && f.cells) leaves.push(...smallPieces(f, f.id * 7919 + 3));
-  return { base: c, food: new FoodLayer(wood, leaves), assets };
+  const food = new FoodLayer(wood, leaves);
+  food.world = w;
+  return { base: c, food, assets };
 }
 
 // The edible things: wood (one picture, eaten away with soft-edged holes)
@@ -89,6 +93,10 @@ export class FoodLayer {
 
   render(eaten, holes, bleach, crumble, crumbled, tops) {
     this.lastArgs = [eaten, holes, bleach, crumble, crumbled, tops];
+    // Things on the floor whose spot now belongs to something newer (fresh
+    // leaves over old, a twig on the leaves) are gone for good.
+    const food = this.world && this.world.food;
+    if (food) this.leaves = this.leaves.filter((L) => !(L.fid >= 0) || food[L.cell] === L.fid);
     const c = this.ctx;
     c.globalCompositeOperation = 'copy';
     c.drawImage(this.wood, 0, 0, WORLD_W, WORLD_H);
@@ -573,7 +581,7 @@ function pileLeaves(rng, w, typeAt) {
 
 // Leaves for a patch of leaf fall, lying on top of the litter over its
 // cells; each remembers the cell under it, so it rots away with that cell.
-export function fallenLeaves(w, cells, seed) {
+export function fallenLeaves(w, cells, seed, fresh = 0.7, fid = -1) {
   const rng = makeRng(seed);
   const out = [];
   for (let k = 0; k < cells.length * 1.4; k++) {
@@ -581,8 +589,8 @@ export function fallenLeaves(w, cells, seed) {
     const gx = cell % GW, gy = (cell / GW) | 0;
     const x = (gx + rng()) * CELL;
     const y = (gy + rng() * 0.9) * CELL - 1;
-    const col = rng() < 0.7 ? FRESH[(rng() * FRESH.length) | 0] : DRY[(rng() * DRY.length) | 0];
-    out.push({ x, y, len: 7 + rng() * 9, rot: rng() * Math.PI, wr: 0.32 + rng() * 0.18, col, cell, fallen: true });
+    const col = rng() < fresh ? FRESH[(rng() * FRESH.length) | 0] : DRY[(rng() * DRY.length) | 0];
+    out.push({ x, y, len: 7 + rng() * 9, rot: rng() * Math.PI, wr: 0.32 + rng() * 0.18, col, cell, fallen: true, fid });
   }
   return out;
 }
@@ -862,6 +870,11 @@ const CATKIN = ['#a8954a', '#9a8442', '#8c7440', '#b3a05a'];
 const SCALE = ['#7b4a2a', '#a0643a', '#8a5532'];
 
 export function smallPieces(f, seed) {
+  const out = smallPieces0(f, seed);
+  for (const L of out) L.fid = f.id;
+  return out;
+}
+function smallPieces0(f, seed) {
   const rng = makeRng(seed);
   const out = [];
   const at = (c) => [((c % GW) + 0.5) * CELL, (((c / GW) | 0) + 0.6) * CELL];
@@ -890,6 +903,15 @@ export function smallPieces(f, seed) {
       out.push({ shape: acorn ? 'acorn' : 'beech', x: x + (rng() - 0.5) * 2, y, rot: rng() * Math.PI * 2, len: acorn ? 5 + rng() * 1.5 : 4 + rng(),
         col: acorn ? ACORN[(rng() * ACORN.length) | 0] : '#6e4426', cell: c, fallen: true });
     }
+  } else if (f.kind === 'root') {
+    // A dead root: a thin, pale, slightly kinked fibre through its cells.
+    const n = f.cells.length;
+    f.cells.forEach((c, k) => {
+      const [x0, y0] = at(c), [x1, y1] = at(f.cells[Math.min(n - 1, k + 1)]);
+      const ang = k < n - 1 ? Math.atan2(y1 - y0, x1 - x0) : out.length ? out[out.length - 1].rot : Math.PI / 2;
+      out.push({ shape: 'root', x: x0 + Math.cos(ang) * CELL * 0.5, y: y0 + Math.sin(ang) * CELL * 0.5, rot: ang + (rng() - 0.5) * 0.4,
+        len: Math.hypot(x1 - x0, y1 - y0) || CELL, w: 0.7 + rng() * 0.4 - k * 0.08, cell: c, fallen: true });
+    });
   } else if (f.kind === 'catkin') {
     for (const c of f.cells) {
       const [x, y] = at(c);
@@ -919,6 +941,14 @@ function drawSmall(ctx, L) {
       ctx.strokeStyle = L.col; ctx.lineWidth = L.w * 0.7;
       ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(1.5, -2.2); ctx.stroke();
     }
+  } else if (L.shape === 'root') {
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#8a6c4e';
+    ctx.lineWidth = Math.max(0.4, L.w);
+    ctx.beginPath(); ctx.moveTo(-h, 0); ctx.quadraticCurveTo(0, 0.6, h, 0); ctx.stroke();
+    ctx.strokeStyle = 'rgba(200,170,130,0.35)';
+    ctx.lineWidth = Math.max(0.2, L.w * 0.35);
+    ctx.beginPath(); ctx.moveTo(-h, -0.2); ctx.quadraticCurveTo(0, 0.4, h, -0.2); ctx.stroke();
   } else if (L.shape === 'cone') {
     const wd = L.len * L.wr;
     ctx.beginPath();
