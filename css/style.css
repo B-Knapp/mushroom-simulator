@@ -135,3 +135,16 @@ button.active {
   margin-right: 6px; vertical-align: 0;
   box-shadow: 0 0 0 1px rgba(42, 30, 21, 0.55);
 }
+
+/* Growth pace picker, styled like the buttons. */
+#pace {
+  font: inherit;
+  color: #efe6d4;
+  background: rgba(239, 230, 212, 0.06);
+  border: 1px solid rgba(239, 230, 212, 0.18);
+  border-radius: 6px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+#pace:hover { background: rgba(239, 230, 212, 0.14); }
+#pace option { color: #2a1e15; background: #efe6d4; }

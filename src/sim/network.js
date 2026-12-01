@@ -48,6 +48,9 @@ const CROSS_MIN_SEGS = 3;    // ...or fuse with a cord across its path until thi
 // The slow step (feeding, transport, upkeep, adaptation) runs with the
 // environment, every SLOW_H simulated hours; per-hour rates are scaled by it.
 const SLOW_H = (ENV_EVERY_TICKS * SIM_DT_MIN) / 60;
+// The fungi's own hours in a slow step, at the world's growth pace (config.js
+// PACE): their rates are per fungal hour.
+const fh = (net) => SLOW_H * (net.pace ?? 1);
 
 // --- Feeding and upkeep (per hour) ----------------------------------------------
 const ABSORB = 0.02;         // per node, scaled by nutrient^1.5 and wetness
@@ -260,7 +263,9 @@ export function seedColony(net, x, y, rng, minute, sp = 0) {
 
 export function stepNetwork(net, rng, minute) {
   if (!net.started) return;
-  const dtH = SIM_DT_MIN / 60;
+  // (Fungal hours this step: see PACE in config.js.)
+  const P = net.pace ?? 1;
+  const dtH = (SIM_DT_MIN / 60) * P;
   const w = net.world;
   net.minute = minute;
   const tips = net.tips;
@@ -296,7 +301,7 @@ export function stepNetwork(net, rng, minute) {
     if (tip.acc < segLen) continue;
     tip.acc -= segLen;
     // When, within this tick, the segment was actually finished.
-    const t1 = minute - (tip.acc / tip.rate) * 60;
+    const t1 = minute - (tip.acc / tip.rate) * 60 / P;
     const t0 = tip.segStart ?? t1;
     tip.segStart = t1;
 
@@ -529,7 +534,7 @@ function feed(net) {
       // (Wood is tough: it's digested more slowly than leaves, and lasts.)
       const tough = eatRate(net.nSp[i], w, c);
       if (!(tough > 0)) continue;
-      const take = Math.min(stock[c], FOOD_RATE * SLOW_H * wet * tough * (full ? FULL_DIGEST : 1));
+      const take = Math.min(stock[c], FOOD_RATE * fh(net) * wet * tough * (full ? FULL_DIGEST : 1));
       stock[c] -= take;
       w.foods[fid].stock -= take;
       // Into the node, then into its food-base store.
@@ -539,7 +544,7 @@ function feed(net) {
       B[i] = Math.min(Math.max(B[i], Bc[i]), B[i] + got);
       if (!w.crumbled[c]) crumbleCell(net, c);
     } else if (!full && n[c] > 0.002) {
-      const take = Math.min(n[c], ABSORB * SLOW_H * n[c] * Math.sqrt(n[c]) * wet);
+      const take = Math.min(n[c], ABSORB * fh(net) * n[c] * Math.sqrt(n[c]) * wet);
       n[c] -= take;
       S[i] = Math.min(V[i], S[i] + take * ABSORB_YIELD);
     }
@@ -797,6 +802,7 @@ function frontBehind(net) {
 
 function upkeepAndAdapt(net, minute) {
   const { ea, eD, eQ, eLen, eBorn } = net;
+  const PACE = net.pace ?? 1, FH = fh(net);
   // Upkeep: living cords cost something to maintain, paid from the
   // reserves at their two ends. A node can run into debt (reserves flow in
   // to cover it); one deep in debt starves its cords, which wither.
@@ -814,7 +820,7 @@ function upkeepAndAdapt(net, minute) {
     const my = (net.ny[ea[e]] + net.ny[eb0(net, e)]) / 2;
     const cm = cellAt((net.nx[ea[e]] + net.nx[eb0(net, e)]) / 2, my);
     act[e] = Math.max(DORMANT_FLOOR, activity(w0, cm, my, minute));
-    const u = eD[e] * eLen[e] * (DORMANT_UPKEEP + (1 - DORMANT_UPKEEP) * act[e]) * (UPKEEP * SLOW_H) / SEG;
+    const u = eD[e] * eLen[e] * (DORMANT_UPKEEP + (1 - DORMANT_UPKEEP) * act[e]) * (UPKEEP * fh(net)) / SEG;
     cost[net.nComp[ea[e]]] += u;
     owe[ea[e]] += u / 2; owe[eb0(net, e)] += u / 2;
   }
@@ -868,19 +874,19 @@ function upkeepAndAdapt(net, minute) {
     const idleHungry = hungryPiece[pk] && (Math.abs(eQ[e]) < 0.02 || (net.adrift && net.adrift[pk]));
     // (Breaking down hyphae is living work too: slow in cold or dry spells.)
     const thin = SPe.thin * (spent ? SPENT_THIN : 1) * (idleHungry ? HUNGRY_THIN : 1) * act[e];
-    eD[e] += (target - eD[e]) * Math.min(1, (target > eD[e] ? THICKEN : thin) * SLOW_H);
+    eD[e] += (target - eD[e]) * Math.min(1, (target > eD[e] ? THICKEN : thin) * FH);
     // A front species lets its old mycelium go once the food around it is
     // eaten: it withers whatever passes through it.
     if (behind && SPe.front && behind[ea[e]] && behind[eb[e]] && !tipAt[ea[e]] && !tipAt[eb[e]] &&
-      minute - eBorn[e] > SPe.front.ageH * 60) {
+      minute - eBorn[e] > SPe.front.ageH * 60 / PACE) {
       // (Ageing is living work: it all but stops in cold or dry spells.)
-      eD[e] += (SENESCE_D - eD[e]) * Math.min(1, SENESCE * act[e] * SLOW_H);
+      eD[e] += (SENESCE_D - eD[e]) * Math.min(1, SENESCE * act[e] * FH);
     }
-    if (starving[ea[e]] || starving[eb[e]]) eD[e] *= 1 - 0.02 * SLOW_H;
+    if (starving[ea[e]] || starving[eb[e]]) eD[e] *= 1 - 0.02 * FH;
     // Unused, thin, old cords die back from their free ends: one cord per
     // branch end per step, so a dead branch retracts tip-first. A thin cord
     // between two living parts only goes once it has wasted further.
-    if (minute - eBorn[e] <= GRACE_H * 60 || tipAt[ea[e]] || tipAt[eb[e]]) continue;
+    if (minute - eBorn[e] <= GRACE_H * 60 / PACE || tipAt[ea[e]] || tipAt[eb[e]]) continue;
     if (eD[e] < D_DIE) doomed.push(e);
   }
   // Retreat a few cords per step from each free end (a few units an hour).
@@ -900,7 +906,11 @@ function upkeepAndAdapt(net, minute) {
     else S[nDeg[a] > 1 ? a : b] += back;
     killEdge(net, e);
   };
-  for (let round = 0; round < RETRACT_PER_STEP && doomed.length; round++) {
+  // (Die-back runs at the growth pace: a few cords a step at full pace.)
+  net.retractAcc = (net.retractAcc || 0) + RETRACT_PER_STEP * PACE;
+  const rounds = Math.floor(net.retractAcc);
+  net.retractAcc -= rounds;
+  for (let round = 0; round < rounds && doomed.length; round++) {
     const keep = [];
     const ends = [];
     for (const e of doomed) {
@@ -994,7 +1004,7 @@ function sprout(net, rng, minute) {
     if (have < SPROUT_FULL * (net.nV[i] + net.nBcap[i]) || have < TIP_BUF) continue;
     const c = cellAt(net.nx[i], net.ny[i]);
     if (c < 0 || net.density[c] >= CROWD_LIMIT) continue;
-    if (growthFactor(w, c, net.ny[i], minute) < 0.2 || rng() > SPROUT_CHANCE) continue;
+    if (growthFactor(w, c, net.ny[i], minute) < 0.2 || rng() > SPROUT_CHANCE * (net.pace ?? 1)) continue;
     const x = net.nx[i], y = net.ny[i];
     const t = addTip(net, i, rng() * Math.PI * 2);
     t.buf = TIP_BUF;
@@ -1032,7 +1042,7 @@ function forage(net, rng, minute, active) {
     if (busy.has(b)) continue;
     const c = cellAt(x, y);
     if (c < 0 || (w.food[c] !== -1 && w.cellStock[c] > 0) || net.density[c] >= CROWD_LIMIT) continue;
-    if (growthFactor(w, c, y, minute) < 0.2 || rng() > FORAGE_CHANCE) continue;
+    if (growthFactor(w, c, y, minute) < 0.2 || rng() > FORAGE_CHANCE * (net.pace ?? 1)) continue;
     const t = addTip(net, i, rng() * Math.PI * 2);
     const give = Math.min(TIP_BUF, Math.max(0, net.nS[i] + net.nB[i]));
     const fromB = Math.min(net.nB[i], give);
@@ -1444,9 +1454,9 @@ function startFight(net, tip, x, y, j) {
 function fightPush(net, i, home) {
   const v = net.nV[i] + net.nBcap[i];
   const full = v > 0 ? Math.max(0, Math.min(1, (net.nS[i] + net.nB[i]) / v)) : 0;
-  const pay = Math.min(FIGHT_COST * SLOW_H, Math.max(0, net.nS[i]));
+  const pay = Math.min(FIGHT_COST * fh(net), Math.max(0, net.nS[i]));
   net.nS[i] -= pay;
-  const paid = pay / (FIGHT_COST * SLOW_H);
+  const paid = pay / (FIGHT_COST * fh(net));
   const c = cellAt(net.nx[i], net.ny[i]);
   const onFood = home && c >= 0 && net.world.food[c] !== -1 && net.world.cellStock[c] > 0;
   // A species fighting on its own ground (a litter fungus in the litter)
@@ -1461,7 +1471,7 @@ function fights(net, rng) {
   if (!net.fights.length) return;
   const keep = [];
   for (const f of net.fights) {
-    f.ageH += SLOW_H;
+    f.ageH += fh(net);
     const aOk = f.a >= 0 && net.nAlive[f.a], bOk = f.b >= 0 && net.nAlive[f.b];
     if (f.state !== 'fight') {
       // A settled line outlasts the mycelium that made it: in wood the
@@ -1475,7 +1485,7 @@ function fights(net, rng) {
     if (!bOk) { endFight(f); continue; } // the rival withdrew: carry on
     const sA = fightPush(net, f.a, false), sB = fightPush(net, f.b, true);
     const bias = sA + sB > 0 ? (sA - sB) / (sA + sB) : 0;
-    f.score += (bias * FIGHT_RATE + (rng() - 0.5) * FIGHT_NOISE) * SLOW_H;
+    f.score += (bias * FIGHT_RATE * fh(net) + (rng() - 0.5) * FIGHT_NOISE * Math.sqrt(fh(net) * SLOW_H));
     if (f.score >= 1) {
       // The attacker wins: it overruns the rival's mycelium around the
       // contact, feeds on it, and grows on through.

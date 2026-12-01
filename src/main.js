@@ -6,6 +6,7 @@ import { Renderer } from './renderer.js';
 import { bakeWorld } from './render/soil.js';
 import { loadAssets } from './render/assets.js';
 import { SPECIES } from './sim/species.js';
+import { PACES } from './config.js';
 
 const canvas = document.getElementById('view');
 const clockEl = document.getElementById('clock');
@@ -39,6 +40,29 @@ function writeSeed(s) {
   history.replaceState(null, '', url);
 }
 
+// ---- Growth pace (?pace=0.1 in the URL; see PACES in config.js) ----
+
+function readPace() {
+  const v = parseFloat(new URLSearchParams(location.search).get('pace'));
+  return PACES.some((p) => p.value === v) ? v : 1;
+}
+let pace = readPace();
+const paceEl = document.getElementById('pace');
+for (const p of PACES) {
+  const o = document.createElement('option');
+  o.value = p.value; o.textContent = `Growth: ${p.label}`;
+  paceEl.appendChild(o);
+}
+paceEl.value = pace;
+paceEl.addEventListener('change', () => {
+  pace = parseFloat(paceEl.value);
+  const url = new URL(location.href);
+  if (pace === 1) url.searchParams.delete('pace'); else url.searchParams.set('pace', pace);
+  history.replaceState(null, '', url);
+  startWorld(seed, 'reset');
+  paceEl.blur();
+});
+
 function startWorld(s, type) {
   seed = s;
   writeSeed(s);
@@ -46,7 +70,7 @@ function startWorld(s, type) {
   state = null;
   renderer.clearWorld();
   showHint('Pick a species, then click the soil to plant a spore');
-  worker.postMessage({ type, seed: s });
+  worker.postMessage({ type, seed: s, pace });
 }
 
 // ---- Speed ----
@@ -150,6 +174,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === '1') { lastNonZero = 1; setSpeed(1); }
   else if (e.key === '2') { lastNonZero = 10; setSpeed(10); }
   else if (e.key === '3') { lastNonZero = 100; setSpeed(100); }
+  else if (e.key === '4') { lastNonZero = 1000; setSpeed(1000); }
   else if (e.key === 'f' || e.key === 'F') camera.fit();
   else if (e.key === 'r' || e.key === 'R') setResourceView(!renderer.resourceView);
   else if (e.key === 'v' || e.key === 'V') setFlowView(!renderer.flowView);

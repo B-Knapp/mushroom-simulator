@@ -23,7 +23,20 @@ export const ENV_EVERY_TICKS = 24; // 2 simulated hours
 // At 1x, one real second is this many simulated minutes (1 sim hour).
 export const SIM_MIN_PER_SEC_AT_1X = 60;
 
-export const SPEEDS = [0, 1, 10, 100];
+export const SPEEDS = [0, 1, 10, 100, 1000];
+
+// Growth pace: how fast the fungi live relative to the calendar. Tip
+// growth, eating, upkeep, thickening and thinning, die-back, sprouting,
+// foraging and fights all run at this fraction of their base rates (and
+// the times they wait are that much longer); weather, seasons, food fall,
+// natural rot, water and the mushrooms' own development don't change.
+// 1 is the original (a colony crosses the world in a season or two);
+// real cords grow roughly a hundred times slower.
+export const PACES = [
+  { value: 1, label: 'Fast (original)' },
+  { value: 0.1, label: '10× slower' },
+  { value: 0.01, label: 'Real (100× slower)' },
+];
 
 // Simulation starts on day 1 at this time.
 export const START_MINUTE = 6 * 60;

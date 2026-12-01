@@ -23,7 +23,8 @@ Then open http://localhost:8000. Add `?seed=1234` to load a specific world.
 | Drag | Pan |
 | Scroll / pinch | Zoom around the cursor |
 | Space | Pause / resume |
-| 1 / 2 / 3 | 1× / 10× / 100× speed |
+| 1 / 2 / 3 / 4 | 1× / 10× / 100× / 1000× speed (1000× runs as fast as the computer allows) |
+| Growth pace menu | How fast the fungi live relative to the calendar: original, 10× slower, or real (about 100× slower); starts a new world. Also `?pace=0.1` in the URL |
 | F | Fit the world to the screen |
 | R | Resource view (moisture in blue, nutrients in amber; cords gold where full of reserves, grey where empty) |
 | S | Species view (each colony coloured by its species, with a legend) |

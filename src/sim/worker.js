@@ -32,7 +32,7 @@ let rateWindowStart = 0;
 let rateWindowMin = 0;
 let actualRate = 0;
 
-function createSim(seed) {
+function createSim(seed, pace = 1) {
   const world = generateWorld(seed);
   const env = createEnvironment(world);
   const s = {
@@ -43,7 +43,7 @@ function createSim(seed) {
     ticks: 0,
     world,
     env,
-    net: createNetwork(world),
+    net: Object.assign(createNetwork(world), { pace }),
     netSent: -1,
     decayHour: -1,
     leafRng: makeRng(subSeed(seed, 'leaves')),
@@ -216,7 +216,7 @@ onmessage = (e) => {
   switch (msg.type) {
     case 'init':
     case 'reset':
-      sim = createSim(msg.seed);
+      sim = createSim(msg.seed, msg.pace || 1);
       accMin = 0;
       lastSnapshot = 0;
       lastGrids = 0;
