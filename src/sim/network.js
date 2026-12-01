@@ -25,6 +25,7 @@ import { soilTemp } from './environment.js';
 import { startFruiting, stepFruits, fruitSnapshot } from './fruiting.js';
 import { SPECIES, eatRate, SEEKS, foodKind } from './species.js';
 import { isLoose, ROT_PER_YEAR, FOOD_KINDS } from './foods.js';
+import { yearDay } from '../season.js';
 
 // --- Growth ------------------------------------------------------------------
 const SEG = 6;               // world units per segment
@@ -358,7 +359,7 @@ export function stepNetwork(net, rng, minute) {
       const pc2 = net.nComp[nd];
       const SPc = SPECIES[tip.sp];
       const fed = 1 + SPc.fedBranch * Math.min(1, Math.max(0, tip.buf) / TIP_BUF);
-      const hungryHere = (net.pools[pc2] || 0) < (net.upkeep[pc2] || 0) * FLOOR_STEPS;
+      const hungryHere = (net.pools[pc2] || 0) < pieceFloor(net, pc2);
       const p = (SPc.branch + BRANCH_RICH * w.nutrient[pc] + (inFood ? BRANCH_FOOD : 0)) * fed * (hungryHere ? HUNGRY_BRANCH : 1);
       if (rng() < p) {
         const side = rng() < 0.5 ? -1 : 1;
@@ -492,6 +493,30 @@ function findPieces(net) {
   net.pools = new Array(k).fill(0);
   for (let i = 0; i < N; i++) if (net.nAlive[i]) net.pools[net.nComp[i]] += net.nS[i] + net.nB[i];
   for (const t of net.tips) if (!t.dead && net.nAlive[t.node]) net.pools[net.nComp[t.node]] += t.buf;
+  // How much each piece could hold, and its species (for saving up to fruit).
+  net.pieceCap = new Array(k).fill(0);
+  net.pieceSp = new Array(k).fill(0);
+  for (let i = 0; i < N; i++) if (net.nAlive[i]) { net.pieceCap[net.nComp[i]] += net.nV[i] + net.nBcap[i]; net.pieceSp[net.nComp[i]] = net.nSp[i]; }
+}
+
+// The reserve a piece keeps before it spends on growth (feeding its tips,
+// branching, sprouting). Normally a couple of days' upkeep. From late
+// summer, as the fruiting season comes, a piece big enough to fruit saves
+// up instead: it holds back until its stores are SAVE_FULL full, so what
+// it gathers goes into the flush rather than into new cords. After the
+// season it spends freely again. (Fruiting draws on the savings whatever
+// the floor: mushrooms come first.)
+const SAVE_FULL = 0.5;
+const SAVE_MIN_CAP = 150;  // a piece smaller than this doesn't save (too small to fruit)
+function pieceFloor(net, k) {
+  const base = (net.upkeep[k] || 0) * FLOOR_STEPS;
+  const sp = net.pieceSp ? net.pieceSp[k] : 0;
+  const F = SPECIES[sp] && SPECIES[sp].fruit;
+  const cap = net.pieceCap ? net.pieceCap[k] || 0 : 0;
+  if (!F || F.save == null || cap < SAVE_MIN_CAP) return base;
+  const yd = yearDay(net.minute || 0);
+  if (yd < F.save || yd > F.season[1]) return base;
+  return Math.max(base, SAVE_FULL * cap);
 }
 
 // How much each node holds when full: a share of its cords' volume.
@@ -655,7 +680,7 @@ function transport(net) {
   const diag = new Float64Array(N), rhs = new Float64Array(N), x = new Float64Array(N);
   const gt = new Float64Array(N);
   // Tips' pull, by node.
-  const floorOf = (k) => (net.upkeep[k] || 0) * FLOOR_STEPS;
+  const floorOf = (k) => pieceFloor(net, k);
   for (const t of net.tips) {
     if (t.dead || !nAlive[t.node]) continue;
     const k = net.nComp[t.node];
@@ -1043,7 +1068,7 @@ function forage(net, rng, minute, active) {
   for (let i = 0; i < net.nodeCount && active < MAX_TIPS; i++) {
     if (!net.nAlive[i] || net.nDeg[i] > 3) continue;
     const k = net.nComp[i];
-    if ((net.adrift && net.adrift[k]) || (net.pools[k] || 0) < (net.upkeep[k] || 0) * FLOOR_STEPS) continue;
+    if ((net.adrift && net.adrift[k]) || (net.pools[k] || 0) < pieceFloor(net, k)) continue;
     const x = net.nx[i], y = net.ny[i];
     if (scentAt(net, x, y, net.nSp[i]) < FORAGE_SCENT) continue;
     const b = blk(x, y);
@@ -1210,7 +1235,7 @@ export function networkStats(net) {
   }
   return {
     nodes: net.nodeCount - net.deadNodes, edges: net.edgeCount - net.deadEdges,
-    tips: active, dormant: idle, pool: net.pools.reduce((a, b) => a + b, 0), fusions: net.fusions, pieces: net.pieces, mushrooms: net.fruits.length, colonies: countColonies(net),
+    tips: active, dormant: idle, pool: net.pools.reduce((a, b) => a + b, 0), fusions: net.fusions, pieces: net.pieces, mushrooms: net.fruits.length, mushroomsTotal: net.fruitCount || 0, sporeTook: net.sporeTook || 0, colonies: countColonies(net),
     spore: net.started ? 'germinated' : net.planted.length ? 'waiting' : 'none',
     waiting: net.planted.length,
     bySpecies: speciesCounts(net),

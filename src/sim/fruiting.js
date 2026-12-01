@@ -14,14 +14,14 @@ import { AIR, FC, WOOD } from '../soilTypes.js';
 import { yearDay } from '../season.js';
 import { soilTemp } from './environment.js';
 import { seedColony } from './network.js';
-import { SPECIES, foodKind } from './species.js';
+import { SPECIES, foodKind, eatRate } from './species.js';
 
 const WET = 0.5;             // moisture (relative to the soil's normal) needed at the base
 const FULL = 0.5;            // how full of reserves the food base must be
-const COST = 24;             // biomass to build a cluster (scaled per species by fruit.cost)
+const COST = 60;             // biomass to build a cluster (scaled per species by fruit.cost): a real investment
 export const FRUIT_PULL = 0.25; // how hard a growing cluster draws on its node, per hour
-const MAX_LIVE = 6;
-const SPACING = 30;          // cells between clusters
+const MAX_LIVE = 14;         // clusters up at once, world-wide
+const SPACING = 12;          // cells between clusters
 const TRY_CHANCE = 0.2;      // chance per slow step of looking for a place to fruit
 const NEAR_SURFACE = 3;      // cells below the surface a base can be
 const MATURE_H = 5 * 24;     // shedding spores
@@ -29,7 +29,7 @@ const COLLAPSE_H = 4 * 24;   // collapsing and rotting
 const ABORT_H = 3 * 24;      // a failed pin withering away
 const STALL_H = 72;          // no supply this long, before half built: abort
 const BASE_STOCK = 0.3;      // food left in the base's cell (so it isn't about to crumble)
-const RESERVE_NEEDED = 6 * COST;  // a struggling colony doesn't fruit
+const RESERVE_NEEDED = 3 * COST;  // a struggling colony doesn't fruit
 const ROT_BACK = 0.5;        // share of what it cost that returns to the soil
 
 // Top of the ground (or of food heaped on it) in a column, in cells.
@@ -76,13 +76,25 @@ export function startFruiting(net, rng, minute) {
   if (best < 0) return;
   const gx = Math.floor(net.nx[best] / CELL);
   const sp = net.nSp[best];
-  const cost = COST * (SPECIES[sp].fruit.cost || 1);
+  // The more the colony has saved, the bigger the cluster it puts up (and
+  // the more spores it sheds).
+  const size = Math.max(0.6, Math.min(2.5, (net.pools[net.nComp[best]] || 0) / (10 * COST)));
+  const cost = COST * (SPECIES[sp].fruit.cost || 1) * size;
+  net.fruitCount = (net.fruitCount || 0) + 1;
   net.fruits.push({
     id: net.nextFruitId++, node: best, gx, sp,
     x: net.nx[best], y: surfaceRow(w, gx) * CELL,
-    phase: 'grow', stock: 0, cost, h: 0, stallH: 0, pull: FRUIT_PULL,
+    phase: 'grow', stock: 0, cost, size, h: 0, stallH: 0, pull: FRUIT_PULL * size,
     seed: Math.floor(rng() * 1e9),
   });
+}
+
+// Where a spore of this species can start a colony: food it lives on (eats
+// well), still there: for sulphur tuft any wood, from a log to a twig or a
+// cone; for the clouded agaric the leaf litter.
+const TAKES_ON = 0.3;
+function sporeTakesOn(sp, w, c) {
+  return w.food[c] !== -1 && w.cellStock[c] > 0.15 && !w.gone[c] && eatRate(sp, w, c) >= TAKES_ON;
 }
 
 // Spores. While a cluster sheds (its mature days), now and then a puff of
@@ -108,7 +120,8 @@ function sporePuff(net, f, rng, minute) {
   if (tx < 1 || tx >= GW - 1) { ev.tx = Math.max(0, Math.min(GW - 1, tx)) * CELL; ev.ty = f.y - 200; return; }
   ev.ty = surfaceRow(w, tx) * CELL;
   // The puff's spores settle over a stretch either side: the first bit of
-  // free food of its kind among them (nearest the middle) is where one may take.
+  // free food of its kind among them (nearest the middle) is where one may
+  // take. (Most come down within a few metres; now and then much further.)
   for (let k = 0; k <= SPREAD; k++) {
     for (const x of k ? [tx - k, tx + k] : [tx]) {
       if (x < 1 || x >= GW - 1) continue;
@@ -118,13 +131,14 @@ function sporePuff(net, f, rng, minute) {
       let wy = -1;
       for (let y = top; y < Math.min(GH, top + WASH_ROWS); y++) {
         const c = y * GW + x;
-        if (fruitsOn(f.sp, w, c)) { wy = y; break; }
+        if (sporeTakesOn(f.sp, w, c)) { wy = y; break; }
       }
       if (wy < 0) continue;
       if (nearestNode(net, x * CELL + CELL / 2, wy * CELL + CELL / 2, CLAIM_RADIUS * CELL) >= 0) continue;
       if (rng() > TAKE_CHANCE) return;
       ev.ok = true; ev.tx = x * CELL + CELL / 2; ev.ty = top * CELL;
       ev.gen = seedColony(net, ev.tx, wy * CELL + CELL / 2, rng, minute, f.sp);
+      net.sporeTook = (net.sporeTook || 0) + 1;
       return;
     }
   }
@@ -149,7 +163,7 @@ export function stepFruits(net, dtH, rng, minute) {
       if (f.stallH > STALL_H && p < 0.5) { abort(f); continue; }
       if (p >= 1) { f.phase = 'mature'; f.h = 0; f.pull = 0; }
     } else if (f.phase === 'mature') {
-      if (rng && rng() < PUFF_CHANCE) sporePuff(net, f, rng, minute);
+      if (rng && rng() < PUFF_CHANCE * (f.size || 1)) sporePuff(net, f, rng, minute);
       if (f.h >= MATURE_H) { f.phase = 'collapse'; f.h = 0; }
     } else if ((f.phase === 'collapse' && f.h >= COLLAPSE_H) || (f.phase === 'abort' && f.h >= ABORT_H)) {
       rot(w, f, (f.phase === 'collapse' ? ROT_BACK * f.cost : f.stock * ROT_BACK));
@@ -190,7 +204,7 @@ function rot(w, f, amount) {
 // For the renderer: where each cluster is and how far along.
 export function fruitSnapshot(net) {
   return net.fruits.map((f) => ({
-    id: f.id, sp: f.sp, x: f.x, y: f.y, seed: f.seed, phase: f.phase,
+    id: f.id, sp: f.sp, x: f.x, y: f.y, seed: f.seed, phase: f.phase, size: f.size || 1,
     p: Math.min(1, f.stock / f.cost),
     t: f.phase === 'mature' ? f.h / MATURE_H : f.phase === 'collapse' ? f.h / COLLAPSE_H : f.phase === 'abort' ? f.h / ABORT_H : 0,
   }));

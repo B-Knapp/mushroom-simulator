@@ -40,11 +40,11 @@ function rand(seed) {
 
 // The caps of a cluster: where each stands, how tall and wide it gets,
 // which way it leans and how late it starts.
-function layout(seed, style) {
+function layout(seed, style, size = 1) {
   const r = rand(seed);
   if (style === 'single') {
     // A loose group: a few big caps a hand's width apart.
-    const n = 1 + Math.floor(r() * 3);
+    const n = Math.max(1, Math.round((1 + Math.floor(r() * 3)) * Math.sqrt(size)));
     const caps = [];
     for (let j = 0; j < n; j++) {
       caps.push({
@@ -57,7 +57,8 @@ function layout(seed, style) {
     }
     return caps;
   }
-  const n = 3 + Math.floor(r() * 5);
+  // (A bigger investment is a bigger cluster.)
+  const n = Math.max(2, Math.round((3 + Math.floor(r() * 5)) * size));
   const caps = [];
   for (let j = 0; j < n; j++) {
     const dx = (r() - 0.5) * 34;
@@ -117,7 +118,7 @@ export class MushroomView {
       seen.add(f.id);
       let m = this.items.get(f.id);
       const style = (SPECIES[f.sp ?? 0] || SPECIES[0]).fruit.style;
-      if (!m) this.items.set(f.id, (m = { caps: layout(f.seed, style), style, p: 0, t: 0 }));
+      if (!m) this.items.set(f.id, (m = { caps: layout(f.seed, style, f.size || 1), style, p: 0, t: 0 }));
       m.f = f;
     }
     for (const id of this.items.keys()) if (!seen.has(id)) this.items.delete(id);

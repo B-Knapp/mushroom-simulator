@@ -35,10 +35,11 @@ export const SPECIES = [
     topsoil: 6, depthCost: 0.08, skin: 1,
     // A wood rotter: wood, twigs and cones. It passes through the leaf
     // litter but barely feeds on it (too little to seek out or store).
-    eats: { wood: 0.6, leaves: 0.1, twigs: 0.5, cones: 0.45, flowers: 0.4, seeds: 0.15, roots: 0.4 },
+    eats: { wood: 0.35, leaves: 0.1, twigs: 0.5, cones: 0.45, flowers: 0.4, seeds: 0.15, roots: 0.4 },
     fruit: {
       on: 'wood',             // fruits from wood near the surface
       season: [170, 268],     // year days: late summer to the end of autumn
+      save: 130,              // from this day it stops spending on growth and saves up for it
       temp: [5, 17],          // °C near the surface
       style: 'tuft',          // clusters of yellow caps on curved stems
     },
@@ -77,6 +78,7 @@ export const SPECIES = [
     fruit: {
       on: 'leaves',           // fruits from the leaf litter it's eating
       season: [215, 290],     // mid to late autumn, into the first frosts
+      save: 180,
       temp: [2, 13],
       style: 'single',        // big grey caps on stout pale stems
       cost: 0.7,              // a few big caps rather than a crowded cluster
