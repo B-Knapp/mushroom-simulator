@@ -135,6 +135,7 @@ const DEADLOCK_H = 240;      // undecided this long: deadlock
 const WIN_R = 10;            // radius of mycelium the winner kills
 const HOME_EDGE = 1.5;       // a defender on food it already holds
 const MAX_FIGHTS = 300, MAX_LINES = 500;
+const BARRAGE_D = 1.4, BARRAGE_H = 72; // how thick the walled-off cords get, and how soon
 const LINE_LIFE_H = 24 * 360, SOIL_LINE_H = 24 * 60;
 
 export function createNetwork(world) {
@@ -213,6 +214,7 @@ export function createNetwork(world) {
     // Cords that died since the last snapshot: attached end x, y, free end
     // x, y, and 1 if it was attached at neither end.
     dying: [],
+    lysed: [],       // cords killed in fights since the last snapshot: x1,y1,x2,y2,species
   };
 }
 
@@ -1200,13 +1202,15 @@ export function networkSnapshot(net) {
     nodeX: net.nx.slice(0, net.nodeCount),
     nodeF,
     fruits: fruitSnapshot(net),
-    fights: net.fights.map((f) => ({ id: f.id, x: f.x, y: f.y, ang: f.ang, state: f.state, age: f.ageH, wood: f.wood, spA: f.spA, spB: f.spB })),
+    fights: net.fights.map((f) => ({ id: f.id, x: f.x, y: f.y, ang: f.ang, state: f.state, age: f.ageH, wood: f.wood, spA: f.spA, spB: f.spB,
+      score: f.score, gens: f.genA < f.genB ? f.genA * 65536 + f.genB : f.genB * 65536 + f.genA })),
     spores: net.sporeEvents.splice(0),
     nodeY: net.ny.slice(0, net.nodeCount),
     nodeSp: net.nSp.slice(0, net.nodeCount),
     edgeA, edgeB, edgeD, edgeQ, edgeT0, edgeT1, edgeOwner, edgeId,
     minute: net.minute,
     dying: takeDying(net),
+    lysed: net.lysed.splice(0),
     tips: Float32Array.from(tipsArr),
     planted: net.planted.map((s) => ({ x: s.x, y: s.y, sp: s.sp })),
   };
@@ -1480,7 +1484,7 @@ function startFight(net, tip, x, y, j) {
   const f = {
     id: net.nextFightId++, a: tip.node, b: j, tip,
     x: (x + net.nx[j]) / 2, y: (y + net.ny[j]) / 2, ang: tip.ang,
-    spA: net.nSp[tip.node], spB: net.nSp[j],
+    spA: net.nSp[tip.node], spB: net.nSp[j], genA: net.nGen[tip.node], genB: net.nGen[j],
     score: 0, ageH: 0, state: 'fight',
     wood: c >= 0 && w.type[c] === WOOD,
   };
@@ -1524,6 +1528,10 @@ function fights(net, rng) {
     if (!aOk || !tip || tip.dead) { endFight(f); continue; }
     if (!bOk) { endFight(f); continue; } // the rival withdrew: carry on
     const sA = fightPush(net, f.a, false), sB = fightPush(net, f.b, true);
+    // What each side spends goes into walling off the contact: the cords
+    // just behind it thicken into a barrage, more the longer it lasts.
+    const wall = BARRAGE_D * Math.min(1, f.ageH / BARRAGE_H);
+    barrage(net, f.a, wall); barrage(net, f.b, wall);
     const bias = sA + sB > 0 ? (sA - sB) / (sA + sB) : 0;
     f.score += (bias * FIGHT_RATE * fh(net) + (rng() - 0.5) * FIGHT_NOISE * Math.sqrt(fh(net) * SLOW_H));
     if (f.score >= 1) {
@@ -1553,6 +1561,16 @@ function fights(net, rng) {
   net.fights = keep.length > MAX_LINES ? keep.slice(keep.length - MAX_LINES) : keep;
 }
 
+// Thicken the last few cords leading to node i (back along the way it grew).
+function barrage(net, i, d) {
+  for (let k = 0; k < 3 && i >= 0; k++) {
+    const e = net.nIn[i];
+    if (e < 0 || net.ea[e] < 0) break;
+    if (net.eD[e] < d) net.eD[e] = d;
+    i = net.ea[e] === i ? net.eb[e] : net.ea[e];
+  }
+}
+
 function endFight(f) {
   if (f.tip) { f.tip.fight = null; f.tip.blocked = 0; }
   f.tip = null;
@@ -1576,9 +1594,13 @@ function capture(net, x, y, gen, w, r = WIN_R) {
   for (const n of hit) { loot += net.nS[n] + net.nB[n]; net.nS[n] = 0; net.nB[n] = 0; }
   if (net.nAlive[w]) net.nS[w] += loot * 0.5;
   const dead = new Set(hit);
+  // (These die where they are, broken down by the winner: shown browning
+  // and breaking up, not drawing back.)
+  net.lysing = true;
   for (let e = 0; e < net.edgeCount; e++) {
     if (net.ea[e] >= 0 && (dead.has(net.ea[e]) || dead.has(net.eb[e]))) killEdge(net, e);
   }
+  net.lysing = false;
   for (const t of net.tips) if (!t.dead && dead.has(t.node)) retireTip(net, t);
   for (const n of hit) if (net.nAlive[n] && net.nDeg[n] <= 0) killNode(net, n);
 }
@@ -1729,7 +1751,9 @@ function killEdge(net, e) {
   const da = --net.nDeg[a], db = --net.nDeg[b];
   // Report the death, the end still attached to the network first (it
   // retracts toward that end); free: 1 if it's attached at neither end.
-  if (net.dying.length < 60000) {
+  if (net.lysing) {
+    if (net.lysed.length < 20000) net.lysed.push(net.nx[a], net.ny[a], net.nx[b], net.ny[b], net.nSp[a]);
+  } else if (net.dying.length < 60000) {
     const [p, q] = da > 0 || db <= 0 ? [a, b] : [b, a];
     net.dying.push(net.nx[p], net.ny[p], net.nx[q], net.ny[q], da <= 0 && db <= 0 ? 1 : 0);
   }

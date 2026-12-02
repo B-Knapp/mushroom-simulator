@@ -101,6 +101,7 @@ export class NetworkView {
     this.edgeCount = 0;
     this.tips = null;
     this.planted = [];
+    this.lysed = [];
     this.cacheKey = '';
     this.cacheCam = null;
     this.cacheSimT = -Infinity;
@@ -221,6 +222,12 @@ export class NetworkView {
     this.tips = snap.tips;
     this.planted = snap.planted || [];
     this.fights = snap.fights || [];
+    if (snap.lysed && snap.lysed.length) {
+      for (let i = 0; i < snap.lysed.length; i += 5) {
+        this.lysed.push({ x1: snap.lysed[i], y1: snap.lysed[i + 1], x2: snap.lysed[i + 2], y2: snap.lysed[i + 3], sp: snap.lysed[i + 4], t0: snap.minute });
+      }
+      if (this.lysed.length > 6000) this.lysed.splice(0, this.lysed.length - 6000);
+    }
     // Species of each cord (by the node it starts from), as a key offset.
     const NS = snap.nodeSp, spk = new Uint16Array(n);
     if (NS) for (let e = 0; e < n; e++) spk[e] = SPK * NS[a[e]];
@@ -280,50 +287,134 @@ export class NetworkView {
     if (!resourceView) this.drawFans(ctx, cam);
     else this.drawTipLines(ctx, cam);
 
-    if (!flow && !resourceView) this.drawFights(ctx, cam);
+    if (!flow && !resourceView) { this.drawLysed(ctx, cam); this.drawFights(ctx, cam); }
     this.drawSpore(ctx, cam.zoom, now);
   }
 
   // --- Fights -------------------------------------------------------------------
 
-  // Where rival colonies meet (from the sim's fights). An active fight is
-  // a dense knot of both colonies' threads across the contact, growing
-  // over the days it lasts. A deadlock leaves a lasting wall: in wood a
-  // dark zone line, in soil a pale band of matted threads.
+  // Where rival colonies meet (from the sim's fights).
+  //
+  // An active fight is a barrage: a band of dense, matted threads of both
+  // colonies across the contact, longer the longer it has lasted (the sim
+  // thickens each side's cords there with what they spend). It slides
+  // toward whichever side is losing ground and takes on more of the
+  // winner's colour as the fight tips.
+  //
+  // A deadlock leaves a lasting wall. In wood it's a dark zone line, and
+  // neighbouring deadlocks between the same two colonies join into one
+  // line along their boundary, as in a cut log. In soil it's a pale band
+  // that breaks up over the two months it lasts.
   drawFights(ctx, cam) {
     const F = this.fights;
     if (!F || !F.length) return;
     const z = cam.zoom;
-    const x0 = cam.x - 20, y0 = cam.y - 20, x1 = cam.x + cam.vw / z + 20, y1 = cam.y + cam.vh / z + 20;
+    const x0 = cam.x - 40, y0 = cam.y - 40, x1 = cam.x + cam.vw / z + 40, y1 = cam.y + cam.vh / z + 40;
     ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const lines = [];
     for (const f of F) {
       if (f.x < x0 || f.x > x1 || f.y < y0 || f.y > y1) continue;
       const fight = f.state === 'fight';
-      const grow = fight ? Math.min(1, 0.3 + f.age / 120) : 1;
-      // A soil barrage breaks up over the two months it lasts.
-      const fade = !fight && !f.wood ? Math.max(0, 1 - f.age / 1440) : 1;
-      if (fade <= 0.02) continue;
-      const half = (fight ? 3 : 4.5) * grow;
       const tx = Math.cos(f.ang), ty = Math.sin(f.ang), nx = -ty, ny = tx;
-      let col, a, lw;
-      if (this.speciesView) { col = fight ? [240, 110, 80] : [200, 60, 50]; a = 0.85; lw = 0.9; }
-      else if (!fight && f.wood) { col = [34, 22, 14]; a = 0.8; lw = 0.9; }
-      else {
+      if (fight) {
+        const grow = Math.min(1, 0.25 + f.age / 96);
+        const sc = Math.max(-1, Math.min(1, f.score || 0));
+        // Slides back toward the attacker if the defender is winning, on
+        // into the defender's ground if the attacker is.
+        const cx = f.x + tx * sc * 5, cy = f.y + ty * sc * 5;
+        const half = 2 + 3.5 * grow;
         const A = CORD[f.spA] || CORD[0], B = CORD[f.spB] || CORD[0];
-        col = A.map((v, i) => (v + B[i]) / 2);
-        a = 0.45; lw = 0.6;
+        const wA = 0.5 + sc * 0.5;
+        const col = this.speciesView ? [240, 110, 80] : A.map((v, i) => Math.round(v * wA + B[i] * (1 - wA)));
+        ctx.strokeStyle = `rgba(${col.join(',')},${this.speciesView ? 0.75 : 0.4})`;
+        ctx.lineWidth = Math.max(0.4, 0.6 / z);
+        ctx.beginPath();
+        const rows = 2 + Math.round(grow * 2);
+        for (let k = 0; k < rows; k++) {
+          const off = (k - (rows - 1) / 2) * 0.7, h = half * (1 - 0.12 * Math.abs(k - (rows - 1) / 2));
+          const ox = cx + tx * off, oy = cy + ty * off;
+          ctx.moveTo(ox - nx * h, oy - ny * h);
+          // Each strand a little wavy: matted hyphae, not a ruled line.
+          const w1 = Math.sin(f.id * 3.1 + k) * 0.9, w2 = Math.cos(f.id * 1.7 + k * 2) * 0.9;
+          ctx.bezierCurveTo(ox - nx * h * 0.35 + tx * w1, oy - ny * h * 0.35 + ty * w1, ox + nx * h * 0.35 + tx * w2, oy + ny * h * 0.35 + ty * w2, ox + nx * h, oy + ny * h);
+        }
+        ctx.stroke();
+        continue;
       }
-      ctx.strokeStyle = `rgba(${col.join(',')},${a * fade})`;
-      ctx.lineWidth = Math.max(lw, 0.8 / z);
-      // A few short, slightly bowed strands packed across the contact.
+      if (f.wood) { lines.push(f); continue; }
+      const fade = Math.max(0, 1 - f.age / 1440);
+      if (fade <= 0.02) continue;
+      const A = CORD[f.spA] || CORD[0], B = CORD[f.spB] || CORD[0];
+      const col = this.speciesView ? [200, 60, 50] : A.map((v, i) => (v + B[i]) / 2);
+      ctx.strokeStyle = `rgba(${col.join(',')},${(this.speciesView ? 0.85 : 0.5) * fade})`;
+      ctx.lineWidth = Math.max(1.4, 1.2 / z);
       ctx.beginPath();
-      for (let k = -1; k <= 1; k++) {
-        const h = half * (1 - 0.25 * Math.abs(k)), ox = f.x + tx * k * 0.9, oy = f.y + ty * k * 0.9;
-        ctx.moveTo(ox - nx * h, oy - ny * h);
-        ctx.quadraticCurveTo(ox + tx * 0.8 * (k || 1), oy + ty * 0.8 * (k || 1), ox + nx * h, oy + ny * h);
-      }
+      ctx.moveTo(f.x - nx * 6, f.y - ny * 6);
+      ctx.quadraticCurveTo(f.x + tx, f.y + ty, f.x + nx * 6, f.y + ny * 6);
       ctx.stroke();
     }
+    // Zone lines in wood: each deadlock, joined to its nearest neighbours
+    // between the same two colonies.
+    if (!lines.length) return;
+    ctx.strokeStyle = this.speciesView ? 'rgba(200,60,50,0.9)' : 'rgba(30,19,11,0.85)';
+    ctx.lineWidth = Math.max(1.1, 0.9 / z);
+    ctx.beginPath();
+    const JOIN = 34;
+    for (let i = 0; i < lines.length; i++) {
+      const f = lines[i];
+      const nx = -Math.sin(f.ang), ny = Math.cos(f.ang);
+      ctx.moveTo(f.x - nx * 4, f.y - ny * 4);
+      ctx.lineTo(f.x + nx * 4, f.y + ny * 4);
+      // Join to up to two nearest, a little wavy.
+      const near = [];
+      for (let j = 0; j < lines.length; j++) {
+        if (j === i || lines[j].gens !== f.gens) continue;
+        const d = Math.hypot(lines[j].x - f.x, lines[j].y - f.y);
+        if (d < JOIN) near.push([d, j]);
+      }
+      near.sort((a, b) => a[0] - b[0]);
+      for (const [, j] of near.slice(0, 2)) {
+        if (j < i && near.length) { /* drawn from the other end too; harmless */ }
+        const g = lines[j];
+        const mx = (f.x + g.x) / 2 + Math.sin(f.id + g.id) * 2, my = (f.y + g.y) / 2 + Math.cos(f.id * 2 + g.id) * 2;
+        ctx.moveTo(f.x, f.y);
+        ctx.quadraticCurveTo(mx, my, g.x, g.y);
+      }
+    }
+    ctx.stroke();
+  }
+
+  // Cords killed in a fight: the winner breaks them down where they lie.
+  // They brown, break up into pieces and fade over a couple of days.
+  drawLysed(ctx, cam) {
+    const L = this.lysed, T = this.simT;
+    if (!L.length || T === undefined) return;
+    const LIFE = 48 * 60;
+    const z = cam.zoom;
+    let keep = 0;
+    ctx.lineCap = 'butt';
+    for (const l of L) {
+      const u = (T - l.t0) / LIFE;
+      if (u >= 1) continue;
+      L[keep++] = l;
+      if (u < 0) continue;
+      const base = this.speciesView ? (VIEW[l.sp] || VIEW[0]) : (CORD[l.sp] || CORD[0]);
+      const brown = [122, 78, 44];
+      const m = Math.min(1, u * 2.5);
+      const col = base.map((v, i) => Math.round(v + (brown[i] - v) * m));
+      ctx.strokeStyle = `rgba(${col.join(',')},${0.75 * (1 - u)})`;
+      ctx.lineWidth = Math.max(0.5, 0.9 / z) * (1 - 0.4 * u);
+      // Breaking up: gaps open along it as it goes.
+      const len = Math.hypot(l.x2 - l.x1, l.y2 - l.y1);
+      ctx.setLineDash([Math.max(0.6, len * (0.5 - 0.4 * u)), len * 0.08 + u * 3]);
+      ctx.beginPath();
+      ctx.moveTo(l.x1, l.y1);
+      ctx.lineTo(l.x2, l.y2);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    L.length = keep;
   }
 
   // --- Withering --------------------------------------------------------------------
