@@ -59,7 +59,7 @@ src/noise.js        1D noise and polygon helpers
 src/render/soil.js  bakes the static world (layers, rocks, litter, wood)
 src/render/overlays.js  wet-soil darkening and the resource view
 src/sim/world.js    procedural world generation
-src/sim/environment.js  water, evaporation, rain, nutrient leaching
+src/sim/environment.js  water (moved between 4×4-cell blocks, blended back to cells), evaporation, rain, nutrient leaching
 src/season.js       the calendar: seasons, day length, air and soil temperature, leaf fall, what lands when
 src/sim/foods.js    the small foods (catkins, twigs, nuts, cones, dead roots): what each holds and how fast it rots
 src/sim/fruiting.js mushrooms: when and where the colony fruits, and what it costs

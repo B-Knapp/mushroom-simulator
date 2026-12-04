@@ -1,17 +1,24 @@
 // Environment update: water and dissolved nutrients in the soil grid.
 //
-// Moisture is stored as saturation (0..1 of pore space). Each step:
-//   1. rain lands on the top surface cell of each column
-//   2. gravity drains water above field capacity downward, faster in
-//      permeable soil; water blocked below spreads sideways
-//   3. capillary wicking evens out relative wetness between neighbors
-//   4. evaporation dries the top few cells, more when warm and by day
-//   5. the bottom rows are fed by a water table
-//   6. food sources leach nutrients into touching soil while it's moist
-//   7. dissolved nutrients slowly diffuse
+// Moisture is stored per cell as saturation (0..1 of pore space), which is
+// what the fungus and the moisture view read. The water itself is moved on
+// a coarse grid of 4x4-cell blocks, which keeps it cheap:
+//   1. each block adds up the water in its cells (so water the cords
+//      carried between cells is counted)
+//   2. rain soaks into the surface blocks; what doesn't fit goes a little
+//      deeper, the rest runs off
+//   3. gravity drains water above field capacity downward, faster in
+//      permeable soil; water blocked below spills sideways
+//   4. capillary wicking evens out relative wetness between neighbours
+//   5. evaporation dries the surface, more when warm and by day
+//   6. a water table keeps the bottom damp
+//   7. the cells get their share back, smoothly blended between blocks
+//   8. food sources leach nutrients into touching soil while it's moist,
+//      and dissolved nutrients slowly diffuse (per cell)
 //
-// The model is deliberately simple: believable behavior at game scale,
-// not hydrology.
+// Inside a block, water is treated as evenly spread (relative to what each
+// material holds). Deliberately simple: believable at game scale, not
+// hydrology.
 
 import { GW, GH, ENV_EVERY_TICKS, SIM_DT_MIN } from '../config.js';
 import { AIR, ROCK, WOOD, FC, PERM } from '../soilTypes.js';
@@ -23,102 +30,106 @@ const STEP_MIN = ENV_EVERY_TICKS * SIM_DT_MIN; // simulated minutes per env step
 
 // Rates below are per 30 simulated minutes; S scales them to the step length.
 const S = STEP_MIN / 30;
-const DRAIN_RATE = Math.min(0.9, 0.6 * S); // fraction of excess (x permeability) that drains per step
-const SIDE_RATE = 0.2;      // sideways spill when blocked below
-const WICK = Math.min(0.24, 0.22 * S); // capillary exchange coefficient (<= 0.25 for stability)
-const EVAP_BASE = 0.0045 * S; // fraction lost per step at the very top, at 15°C, midday
-const EVAP_DEPTH = [1, 0.55, 0.3, 0.16, 0.08, 0.04];
-const WATER_TABLE = 0.92;   // bottom row kept at this fraction of field capacity
-const NUTRIENT_DIFF = 0.04;
-const WICK_EPS = 2e-5;      // rows moving less than this are considered at rest
-const WICK_REFRESH = 8;     // recompute every row at least this often (steps)
-const NUTRIENT_EVERY = Math.max(1, Math.round(4 / S)); // diffuse nutrients every ~2 sim hours
+const B = 4;                        // block size in cells
+const BW = GW / B;                  // blocks across
+const BH = Math.ceil(GH / B);       // blocks down
+const DRAIN_RATE = Math.min(0.9, 0.6 * S); // share of the excess (x permeability) draining per step
+const SIDE_RATE = 0.2;              // sideways spill when blocked below
+const WICK = Math.min(0.2, 0.22 * S / (B * B)); // capillary exchange between blocks
+const EVAP_BASE = 0.0045 * S;       // fraction lost per step at the very top, at 15°C, midday
+const EVAP_CELLS = 5;               // how many cells' worth of depth dry (tuned so summer topsoil dries out)
+const WATER_TABLE = 0.92;           // bottom blocks kept at this fraction of field capacity
+const WOOD_KEEP = 0.12;             // share of rain on a log the wood keeps
+// Nutrients spread slowly, so they're diffused every few steps with the
+// rate scaled to match.
+const NUTRIENT_EVERY = Math.max(1, Math.round(24 / S)); // every ~12 sim hours
+const NUTRIENT_DIFF = 0.04 * NUTRIENT_EVERY / Math.max(1, Math.round(4 / S));
+
+// Where each column sits between block centres, for blending.
+const X0 = new Uint16Array(GW), TX = new Float32Array(GW);
+for (let x = 0; x < GW; x++) {
+  const fx = Math.max(0, Math.min(BW - 1, (x + 0.5) / B - 0.5));
+  X0[x] = Math.min(BW - 2, fx | 0); TX[x] = fx - X0[x];
+}
+
+const blockOf = (i) => (((i / GW) | 0) / B | 0) * BW + ((i % GW) / B | 0);
 
 export function createEnvironment(world) {
   const N = GW * GH;
-  const { type } = world;
-
-  // Per-cell material constants, precomputed.
-  const fc = new Float32Array(N);
-  const perm = new Float32Array(N);
-  const wet = new Uint8Array(N); // 1 if the cell holds water
-  for (let i = 0; i < N; i++) {
-    fc[i] = FC[type[i]];
-    perm[i] = PERM[type[i]];
-    wet[i] = type[i] !== AIR && type[i] !== ROCK ? 1 : 0;
-  }
-
-  // Pair permeabilities for right and down neighbors.
-  const kRight = new Float32Array(N);
-  const kDown = new Float32Array(N);
-  for (let y = 0; y < GH; y++) {
-    for (let x = 0; x < GW; x++) {
-      const i = y * GW + x;
-      if (!wet[i]) continue;
-      if (x < GW - 1 && wet[i + 1]) kRight[i] = Math.min(perm[i], perm[i + 1]);
-      if (y < GH - 1 && wet[i + GW]) kDown[i] = Math.min(perm[i], perm[i + GW]);
-    }
-  }
-
-  // Precomputed wicking coefficients per pair and 1/fc per cell.
-  const invFc = new Float32Array(N);
-  const cRight = new Float32Array(N);
-  const cDown = new Float32Array(N);
-  for (let i = 0; i < N; i++) {
-    if (!wet[i]) continue;
-    invFc[i] = 1 / fc[i];
-    if (kRight[i] > 0) cRight[i] = (fc[i] * fc[i + 1]) / (fc[i] + fc[i + 1]) * kRight[i] * WICK;
-    if (kDown[i] > 0) cDown[i] = (fc[i] * fc[i + GW]) / (fc[i] + fc[i + GW]) * kDown[i] * WICK;
-  }
-
-  // Nutrient diffusion coefficients (zero across food or dry boundaries).
-  const food = world.food;
-  const nRight = new Float32Array(N);
-  const nDown = new Float32Array(N);
-  for (let i = 0; i < N; i++) {
-    if (food[i] !== -1) continue;
-    if (kRight[i] > 0 && food[i + 1] === -1) nRight[i] = NUTRIENT_DIFF * (0.3 + kRight[i]);
-    if (kDown[i] > 0 && food[i + GW] === -1) nDown[i] = NUTRIENT_DIFF * (0.3 + kDown[i]);
-  }
-
-  return {
-    world, fc, perm, wet, kRight, kDown, invFc, cRight, cDown, nRight, nDown,
-    // Row activity for wicking: rows at rest are skipped between refreshes.
-    rowAct: new Float32Array(GH).fill(1),
-    rowTouched: new Uint8Array(GH).fill(1),
+  const NB = BW * BH;
+  const env = {
+    world,
+    fc: new Float32Array(N), perm: new Float32Array(N), wet: new Uint8Array(N),
+    nRight: new Float32Array(N), nDown: new Float32Array(N),
+    // Blocks: field capacity and pore space (sums over their cells), mean
+    // permeability, links to the right and below, and the water held.
+    bCap: new Float32Array(NB), bSat: new Float32Array(NB), bPerm: new Float32Array(NB),
+    kR: new Float32Array(NB), kD: new Float32Array(NB), cR: new Float32Array(NB), cD: new Float32Array(NB),
+    W: new Float32Array(NB),
+    r: new Float32Array(NB),        // relative wetness, filled into dry blocks for blending
+    rowTouched: new Uint8Array(GH), // (kept for callers; the block model doesn't need it)
     steps: 0,
     rain: 0,        // current rain intensity (saturation added per step at the surface)
     rainLeft: 0,    // simulated minutes of rain remaining
     nextShower: -1, // minute of the next automatic shower
   };
+  const all = new Array(N);
+  for (let i = 0; i < N; i++) all[i] = i;
+  refreshCells(env, all);
+  return env;
 }
 
 // When cells change what they are (a branch falls where there was air,
 // leaves land where wood rotted away), work out their water and nutrient
-// coefficients again, with their neighbours'.
+// coefficients again, with their neighbours' and their blocks'.
 export function refreshCells(env, cells) {
-  const { world, fc, perm, wet, kRight, kDown, invFc, cRight, cDown, nRight, nDown } = env;
+  const { world, fc, perm, wet, nRight, nDown } = env;
   const { type, food } = world;
   const set = new Set();
-  for (const i of cells) { set.add(i); if (i % GW > 0) set.add(i - 1); if (i >= GW) set.add(i - GW); }
+  const blocks = new Set();
   for (const i of cells) {
     fc[i] = FC[type[i]]; perm[i] = PERM[type[i]];
     wet[i] = type[i] !== AIR && type[i] !== ROCK ? 1 : 0;
-    invFc[i] = wet[i] ? 1 / fc[i] : 0;
+    set.add(i); if (i % GW > 0) set.add(i - 1); if (i >= GW) set.add(i - GW);
+    blocks.add(blockOf(i));
   }
   for (const i of set) {
     const x = i % GW, y = (i / GW) | 0;
-    kRight[i] = kDown[i] = cRight[i] = cDown[i] = nRight[i] = nDown[i] = 0;
-    if (!wet[i]) continue;
-    if (x < GW - 1 && wet[i + 1]) kRight[i] = Math.min(perm[i], perm[i + 1]);
-    if (y < GH - 1 && wet[i + GW]) kDown[i] = Math.min(perm[i], perm[i + GW]);
-    if (kRight[i] > 0) cRight[i] = (fc[i] * fc[i + 1]) / (fc[i] + fc[i + 1]) * kRight[i] * WICK;
-    if (kDown[i] > 0) cDown[i] = (fc[i] * fc[i + GW]) / (fc[i] + fc[i + GW]) * kDown[i] * WICK;
-    if (food[i] === -1) {
-      if (kRight[i] > 0 && food[i + 1] === -1) nRight[i] = NUTRIENT_DIFF * (0.3 + kRight[i]);
-      if (kDown[i] > 0 && food[i + GW] === -1) nDown[i] = NUTRIENT_DIFF * (0.3 + kDown[i]);
+    nRight[i] = nDown[i] = 0;
+    if (!wet[i] || food[i] !== -1) continue;
+    if (x < GW - 1 && wet[i + 1] && food[i + 1] === -1) nRight[i] = NUTRIENT_DIFF * (0.3 + Math.min(perm[i], perm[i + 1]));
+    if (y < GH - 1 && wet[i + GW] && food[i + GW] === -1) nDown[i] = NUTRIENT_DIFF * (0.3 + Math.min(perm[i], perm[i + GW]));
+  }
+  // Blocks: sums over their cells, then the links of these blocks and the
+  // ones to their left and above.
+  const { bCap, bSat, bPerm, kR, kD, cR, cD } = env;
+  const links = new Set();
+  for (const b of blocks) {
+    const bx = b % BW, by = (b / BW) | 0;
+    let cap = 0, sat = 0, p = 0;
+    for (let y = by * B; y < Math.min(GH, by * B + B); y++) {
+      for (let x = bx * B; x < bx * B + B; x++) {
+        const i = y * GW + x;
+        if (!wet[i]) continue;
+        cap += fc[i]; sat += 1; p += perm[i];
+      }
     }
-    env.rowTouched[y] = 1;
+    bCap[b] = cap; bSat[b] = sat; bPerm[b] = sat > 0 ? p / sat : 0;
+    links.add(b); if (bx > 0) links.add(b - 1); if (by > 0) links.add(b - BW);
+  }
+  const harm = (a, c) => (a * c) / (a + c);
+  for (const b of links) {
+    const bx = b % BW, by = (b / BW) | 0;
+    kR[b] = kD[b] = cR[b] = cD[b] = 0;
+    if (!(bCap[b] > 0)) continue;
+    if (bx < BW - 1 && bCap[b + 1] > 0) {
+      kR[b] = Math.min(bPerm[b], bPerm[b + 1]);
+      cR[b] = harm(bCap[b], bCap[b + 1]) * kR[b] * WICK;
+    }
+    if (by < BH - 1 && bCap[b + BW] > 0) {
+      kD[b] = Math.min(bPerm[b], bPerm[b + BW]);
+      cD[b] = harm(bCap[b], bCap[b + BW]) * kD[b] * WICK;
+    }
   }
 }
 
@@ -140,139 +151,151 @@ function weather(env, minute, rng) {
 
 export function stepEnvironment(env, minute, rng) {
   if (rng) weather(env, minute, rng);
-  const { world, fc, wet, kRight, kDown } = env;
+  const { world, fc, wet, bCap, bSat, kR, kD, cR, cD, W } = env;
   const m = world.moisture;
   const surface = world.surface;
+  const NB = BW * BH;
 
-  // 1. Rain.
+  // 1. Gather each block's water from its cells.
+  W.fill(0);
+  for (let y = 0; y < GH; y++) {
+    let i = y * GW;
+    const brow = ((y / B) | 0) * BW;
+    for (let bx = 0; bx < BW; bx++, i += B) W[brow + bx] += m[i] + m[i + 1] + m[i + 2] + m[i + 3];
+  }
+
+  // 2. Rain.
   if (env.rainLeft > 0) {
     // Ease in and out so showers don't start and stop abruptly.
     const t = Math.min(1, env.rainLeft / 60);
     const amt = env.rain * t;
     for (let x = 0; x < GW; x++) {
-      // Water that can't fit in the top cell infiltrates a few cells down;
-      // anything left after that runs off.
-      let left = amt;
       let y = surface[x];
+      if (y >= GH) continue;
+      let left = amt;
       // Rain on a log mostly runs off or drips through to the ground below;
       // the wood keeps a share.
-      while (y < GH && world.type[y * GW + x] === WOOD) {
-        const i = y * GW + x;
-        const put = Math.min(left * 0.12, 1 - m[i]);
-        m[i] += put;
-        left -= put;
-        y++;
+      if (world.type[y * GW + x] === WOOD) {
+        const b = ((y / B) | 0) * BW + ((x / B) | 0);
+        const put = Math.min(left * WOOD_KEEP, bSat[b] - W[b]);
+        if (put > 0) { W[b] += put; left -= put; }
+        while (y < GH && world.type[y * GW + x] === WOOD) y++;
+        if (y >= GH) continue;
       }
-      for (let d = 0; y < GH && d < 6 && left > 0; y++, d++) {
-        const i = y * GW + x;
-        if (!wet[i]) break;
-        const put = Math.min(left, 1 - m[i]);
-        m[i] += put;
-        env.rowTouched[y] = 1;
-        left -= put;
+      // Into the surface block, then up to two blocks deeper; the rest
+      // runs off.
+      for (let by = (y / B) | 0, d = 0; by < BH && d < 3 && left > 0; by++, d++) {
+        const b = by * BW + ((x / B) | 0);
+        const put = Math.min(left, bSat[b] - W[b]);
+        if (put > 0) { W[b] += put; left -= put; }
       }
     }
     env.rainLeft -= STEP_MIN;
     if (env.rainLeft <= 0) { env.rainLeft = 0; env.rain = 0; }
   }
 
-  const touched = env.rowTouched;
-
-  // 2. Gravity drainage, top-down so a wetting front can advance several
-  //    cells per step in permeable soil.
-  for (let y = 0; y < GH - 1; y++) {
-    const row = y * GW;
-    for (let x = 0; x < GW; x++) {
-      const i = row + x;
-      let ex = m[i] - fc[i]; // air and rock: 0 - 0, skipped here
-      if (ex <= 0) continue;
-      const j = i + GW;
-      const k = kDown[i];
-      if (k > 0) {
-        const f = Math.min(ex * k * DRAIN_RATE, 1 - m[j]);
-        if (f > 0) { m[i] -= f; m[j] += f; ex -= f; touched[y] = 1; touched[y + 1] = 1; }
-      }
-      // Blocked or slow below: spill sideways toward the drier neighbor.
-      if (ex > 0.02 && (k === 0 || m[j] > 0.98)) {
-        const l = x > 0 && wet[i - 1] ? i - 1 : -1;
-        const r = x < GW - 1 && wet[i + 1] ? i + 1 : -1;
-        const tgt = l < 0 ? r : r < 0 ? l : (m[l] < m[r] ? l : r);
-        if (tgt >= 0 && m[tgt] < m[i]) {
-          const f = Math.min(ex * SIDE_RATE, (m[i] - m[tgt]) / 2);
-          m[i] -= f; m[tgt] += f;
-          touched[y] = 1;
-        }
+  // 3. Gravity drainage, top-down so a wetting front can move several
+  //    blocks a step in permeable soil.
+  for (let b = 0; b < NB; b++) {
+    let ex = W[b] - bCap[b];
+    if (ex <= 0) continue;
+    const k = kD[b];
+    const j = b + BW;
+    if (k > 0) {
+      const f = Math.min(ex * k * DRAIN_RATE, bSat[j] - W[j]);
+      if (f > 0) { W[b] -= f; W[j] += f; ex -= f; }
+    }
+    // Blocked or slow below: spill sideways toward the drier neighbour.
+    if (ex > 0.02 && (k === 0 || W[j] > 0.98 * bSat[j])) {
+      const bx = b % BW;
+      const l = bx > 0 && kR[b - 1] > 0 ? b - 1 : -1;
+      const rr = bx < BW - 1 && kR[b] > 0 ? b + 1 : -1;
+      const rel = (c) => W[c] / bCap[c];
+      const tgt = l < 0 ? rr : rr < 0 ? l : (rel(l) < rel(rr) ? l : rr);
+      if (tgt >= 0 && rel(tgt) < rel(b)) {
+        const even = (rel(b) - rel(tgt)) / (1 / bCap[b] + 1 / bCap[tgt]);
+        const f = Math.min(ex * SIDE_RATE, even / 2);
+        W[b] -= f; W[tgt] += f;
       }
     }
   }
   // Deep drainage out of the bottom.
-  {
-    const row = (GH - 1) * GW;
-    for (let x = 0; x < GW; x++) {
-      const i = row + x;
-      if (wet[i] && m[i] > fc[i]) m[i] -= (m[i] - fc[i]) * env.perm[i] * 0.5;
+  for (let b = (BH - 1) * BW; b < NB; b++) {
+    if (bCap[b] > 0 && W[b] > bCap[b]) W[b] -= (W[b] - bCap[b]) * env.bPerm[b] * 0.5;
+  }
+
+  // 4. Capillary wicking toward equal relative wetness (W / capacity).
+  //    Applied pair by pair in place, which conserves water.
+  for (let b = 0; b < NB; b++) {
+    const cr = cR[b], cd = cD[b];
+    if (cr === 0 && cd === 0) continue;
+    const inv = 1 / bCap[b];
+    if (cr !== 0) {
+      const e = (W[b] * inv - W[b + 1] / bCap[b + 1]) * cr;
+      W[b] -= e; W[b + 1] += e;
+    }
+    if (cd !== 0) {
+      const j = b + BW;
+      const e = (W[b] * inv - W[j] / bCap[j]) * cd;
+      W[b] -= e; W[j] += e;
     }
   }
 
-  // 3. Capillary wicking: exchange toward equal relative wetness (m / fc).
-  //    Applied in place (each pair updates both cells immediately), which
-  //    conserves water and avoids a second pass. Rows where nothing is
-  //    moving are skipped, except on periodic refresh steps.
-  {
-    const { invFc, cRight, cDown, rowAct } = env;
-    const refresh = env.steps % WICK_REFRESH === 0;
-    for (let y = 0; y < GH; y++) {
-      if (!refresh && !touched[y] && rowAct[y] < WICK_EPS &&
-          (y === 0 || rowAct[y - 1] < WICK_EPS) && (y === GH - 1 || rowAct[y + 1] < WICK_EPS)) continue;
-      let act = 0;
-      const row = y * GW;
-      const end = row + GW;
-      const hasDown = y < GH - 1;
-      for (let i = row; i < end; i++) {
-        const cr = cRight[i], cd = cDown[i];
-        if (cr === 0 && cd === 0) continue;
-        if (cr !== 0) {
-          const e = (m[i] * invFc[i] - m[i + 1] * invFc[i + 1]) * cr;
-          m[i] -= e; m[i + 1] += e;
-          const a = e < 0 ? -e : e; if (a > act) act = a;
-        }
-        if (cd !== 0 && hasDown) {
-          const e = (m[i] * invFc[i] - m[i + GW] * invFc[i + GW]) * cd;
-          m[i] -= e; m[i + GW] += e;
-          const a = e < 0 ? -e : e; if (a > act) act = a;
-        }
-      }
-      rowAct[y] = act;
-    }
-    touched.fill(0);
-  }
-
-  // 4. Evaporation from the top cells, stronger when warm and in daylight.
+  // 5. Evaporation from the surface, stronger when warm and in daylight.
   {
     const T = airTemp(minute);
     const daylight = Math.max(0.15, sunHeight(minute));
     const rate = env.rainLeft > 0 ? 0 : EVAP_BASE * Math.max(0.2, 1 + (T - 15) / 12) * daylight;
-    for (let x = 0; x < GW; x++) {
-      const top = surface[x];
-      for (let d = 0; d < EVAP_DEPTH.length; d++) {
-        const y = top + d;
-        if (y >= GH) break;
-        const i = y * GW + x;
-        if (wet[i]) { m[i] -= m[i] * rate * EVAP_DEPTH[d]; touched[y] = 1; }
+    if (rate > 0) {
+      for (let x = 0; x < GW; x++) {
+        const y = surface[x];
+        if (y >= GH) continue;
+        const b = ((y / B) | 0) * BW + ((x / B) | 0);
+        if (!(bSat[b] > 0)) continue;
+        W[b] -= Math.min(W[b], (W[b] / bSat[b]) * rate * EVAP_CELLS);
       }
     }
   }
 
-  // 5. Water table keeps the bottom row damp.
+  // 6. The water table keeps the bottom blocks damp.
+  for (let b = (BH - 1) * BW; b < NB; b++) {
+    if (bCap[b] > 0 && W[b] < bCap[b] * WATER_TABLE) W[b] = bCap[b] * WATER_TABLE;
+  }
+
+  // 7. Back to the cells: each cell's wetness, relative to what its
+  //    material holds, blended between block centres so there are no
+  //    block edges. Blocks with nothing to hold water (air, rock) take the
+  //    wetness of the block below, so the blend doesn't dry the surface.
   {
-    const row = (GH - 1) * GW;
-    for (let x = 0; x < GW; x++) {
-      const i = row + x;
-      if (wet[i] && m[i] < fc[i] * WATER_TABLE) { m[i] = fc[i] * WATER_TABLE; touched[GH - 1] = 1; }
+    const r = env.r;
+    for (let b = 0; b < NB; b++) r[b] = bCap[b] > 0 ? W[b] / bCap[b] : -1;
+    for (let by = BH - 2; by >= 0; by--) {
+      for (let bx = 0; bx < BW; bx++) { const b = by * BW + bx; if (r[b] < 0) r[b] = r[b + BW]; }
+    }
+    for (let bx = 0; bx < BW; bx++) {
+      for (let by = 1; by < BH; by++) { const b = by * BW + bx; if (r[b] < 0) r[b] = r[b - BW]; }
+      for (let by = 0; by < BH; by++) { const b = by * BW + bx; if (r[b] < 0) r[b] = 0; }
+    }
+    const row = env.rowBlend || (env.rowBlend = new Float32Array(BW));
+    const slope = env.rowSlope || (env.rowSlope = new Float32Array(BW));
+    for (let y = 0; y < GH; y++) {
+      // Blend vertically into one value per block column for this row...
+      const fy = Math.max(0, Math.min(BH - 1, (y + 0.5) / B - 0.5));
+      const y0 = Math.min(BH - 2, fy | 0), ty = fy - y0;
+      const o0 = y0 * BW, o1 = o0 + BW;
+      for (let bx = 0; bx < BW; bx++) row[bx] = r[o0 + bx] + (r[o1 + bx] - r[o0 + bx]) * ty;
+      for (let bx = 0; bx < BW - 1; bx++) slope[bx] = row[bx + 1] - row[bx];
+      // ...then across. (Air and rock hold nothing: fc is 0 there.)
+      const base = y * GW;
+      for (let x = 0; x < GW; x++) {
+        const k = X0[x];
+        const v = (row[k] + slope[k] * TX[x]) * fc[base + x];
+        m[base + x] = v > 1 ? 1 : v;
+      }
     }
   }
 
-  // 6. Leaching from food sources into touching soil.
+  // 8. Leaching from food sources into touching soil, and slow diffusion.
   const n = world.nutrient;
   const stock = world.cellStock;
   for (const f of world.foods) {
@@ -287,10 +310,9 @@ export function stepEnvironment(env, minute, rng) {
       f.stock -= add;
     }
   }
-
-  // 7. Slow nutrient diffusion through water-holding soil.
   env.steps++;
   if (env.steps % NUTRIENT_EVERY === 0) diffuseNutrients(env);
+  env.rowTouched.fill(0);
 }
 
 function diffuseNutrients(env) {

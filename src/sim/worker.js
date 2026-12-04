@@ -10,12 +10,16 @@ import { createEnvironment, stepEnvironment, startRain, airTemp, refreshCells } 
 import { leafFall, seasonOf, windfallChance, smallFalls, autumnDrop, CARPET_SHARE } from '../season.js';
 import { createNetwork, plantSpore, stepNetwork, hourlyNetwork, networkSnapshot, networkStats, decaySnapshot } from './network.js';
 
-const LOOP_MS = 8;             // how often the loop wakes up
-const BUDGET_MS = 10;          // max time spent ticking per wake-up
+const LOOP_MS = 8;             // pause between wake-ups at normal speeds
+// Time spent ticking per wake-up. At the top speeds the worker spends most
+// of its time simulating (it's its own thread, so drawing isn't held up);
+// the short pause lets commands like "plant" through.
+function budgetMs(speed) { return speed >= 1000 ? 40 : speed >= 100 ? 20 : 10; }
+function pauseMs(speed) { return speed >= 1000 ? 2 : LOOP_MS; }
 const SNAPSHOT_MS = 33;        // ~30 state snapshots per second
 const GRIDS_MS = 120;          // moisture/nutrient grids ~8 per second
 const NET_MS = 66;             // network geometry ~15 per second (when changed)
-const MAX_BACKLOG_STEPS = 200; // drop time rather than spiral if we fall behind
+const MAX_BACKLOG_STEPS = 2000; // drop time rather than spiral if we fall behind
 const WARMUP_DAYS = 3;         // settle the water profile before play
 
 let sim = null;
@@ -160,7 +164,7 @@ function loop() {
     accMin += (realDt / 1000) * speed * SIM_MIN_PER_SEC_AT_1X;
     accMin = Math.min(accMin, SIM_DT_MIN * MAX_BACKLOG_STEPS);
 
-    const deadline = now + BUDGET_MS;
+    const deadline = now + budgetMs(speed);
     let steps = 0;
     const t0 = performance.now();
     while (accMin >= SIM_DT_MIN && performance.now() < deadline) {
@@ -208,7 +212,7 @@ function loop() {
     sendNetwork(sim);
   }
 
-  setTimeout(loop, LOOP_MS);
+  setTimeout(loop, pauseMs(speed));
 }
 
 onmessage = (e) => {
