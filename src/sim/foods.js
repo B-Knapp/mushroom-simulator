@@ -29,7 +29,10 @@ export const FOOD_KINDS = {
 // How much of each loose food rots away on its own in a year (bacteria,
 // soil animals, weather), turning into nutrients in the soil beneath:
 // fallen leaves lose about 40% a year, the rest as their makeup suggests.
-export const ROT_PER_YEAR = { fallen: 0.4, catkin: 2.5, twig: 0.15, nut: 0.25, cone: 0.1, root: 0.5 };
+// Heaps rot too: leaf piles like fallen leaves, and logs and branches
+// slowly (other fungi and bacteria at work), so wood the colony never
+// reaches is gone in a few years and the floor has room for new falls.
+export const ROT_PER_YEAR = { fallen: 0.4, catkin: 2.5, twig: 0.15, nut: 0.25, cone: 0.1, root: 0.5, leaves: 0.4, log: 0.25, branch: 0.35 };
 
 // What each food on the map counts as.
 const CAT = { log: 'wood', branch: 'wood', leaves: 'leaves', fallen: 'leaves' };

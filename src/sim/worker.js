@@ -146,7 +146,11 @@ function sendNetwork(s) {
     snap.edgeA.buffer, snap.edgeB.buffer, snap.edgeD.buffer, snap.edgeQ.buffer,
     snap.edgeT0.buffer, snap.edgeT1.buffer, snap.edgeOwner.buffer, snap.edgeId.buffer, snap.dying.buffer, snap.tips.buffer,
   ]);
-  // Food decay changes slowly; send it at most once per simulated hour.
+}
+
+// Food decay (eaten, or rotting on its own) changes slowly; send it at most
+// once per simulated hour, whether or not the network has changed.
+function sendDecay(s) {
   const hour = Math.floor(s.minute / 60);
   if (hour !== s.decayHour) {
     s.decayHour = hour;
@@ -210,6 +214,7 @@ function loop() {
   if (sim && now - lastNet >= NET_MS) {
     lastNet = now;
     sendNetwork(sim);
+    sendDecay(sim);
   }
 
   setTimeout(loop, pauseMs(speed));

@@ -389,10 +389,14 @@ function rotLoose(net, minute) {
   // about 10°C).
   const T = soilTemp(minute, 0);
   const perH = (SLOW_H / (360 * 24)) * Math.max(0.05, Math.min(2, T / 10));
+  const day = Math.floor(minute / 1440);
+  const settle = day !== net.rotDay;
+  net.rotDay = day;
   for (const f of w.foods) {
     const rate = ROT_PER_YEAR[f.kind];
     if (!rate || !(f.stock > 0)) continue;
     const loss = f.perCell * rate * perH;
+    const heap = !isLoose(f.kind);
     for (const c of f.cells) {
       if (w.food[c] !== f.id || w.cellStock[c] <= 0) continue;
       const d = Math.min(w.cellStock[c], loss);
@@ -404,8 +408,12 @@ function rotLoose(net, minute) {
       while (y < GH - 1 && w.food[y * GW + x] !== -1) y++;
       const j = y * GW + x, t = w.type[j];
       if (t !== ROCK && t !== AIR && t !== WOOD) w.nutrient[j] = Math.min(1, w.nutrient[j] + d);
+      // (A heap's cells above the ground sink from the top instead, below.)
+      if (heap && ((c / GW) | 0) < w.ground[x]) continue;
       if (!w.crumbled[c] && 1 - w.cellStock[c] / f.perCell > w.crumble[c]) w.crumbled[c] = 1;
     }
+    // Once a day, a rotting heap settles by what it has lost.
+    if (heap && settle) for (const gx of aboveCols(net, f.id).keys()) settleColumn(net, gx, f.id);
   }
 }
 

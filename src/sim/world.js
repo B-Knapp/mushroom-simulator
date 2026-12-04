@@ -276,21 +276,52 @@ export function dropLeaves(w, rng, patches = 3) {
 // no food heaped there already, except what's been eaten away. Returns the
 // new food, or null if there was nowhere for it.
 export function dropWood(w, rng) {
-  const big = rng() < 0.15;
-  const len = Math.round(big ? rng.range(100, 160) : rng.range(40, 90));
-  const diam = Math.round(big ? rng.range(10, 14) : rng.range(5, 8));
-  for (let tries = 0; tries < 30; tries++) {
-    const x0 = rng.int(10, GW - len - 10), x1 = x0 + len;
-    let base = 0, ok = true;
-    for (let x = x0 - 4; x < x1 + 4 && ok; x++) {
-      if (x >= x0 && x < x1) base = Math.max(base, w.litterTop[x]);
-      // Anything heaped above the ground here that's still there?
-      for (let y = 0; y < w.ground[x]; y++) {
-        const i = y * GW + x, fid = w.food[i];
-        if (fid !== -1 && !isLoose(w.foods[fid].kind) && !(w.gone && w.gone[i]) && w.cellStock[i] > 0.02) { ok = false; break; }
-      }
+  let big = rng() < 0.15;
+  let len = Math.round(big ? rng.range(100, 160) : rng.range(40, 90));
+  // Where it can come down: not on solid wood that's still sound (a log
+  // crushes leaves and litter under it, and lands across wood that's
+  // rotted soft, but it won't balance on a sound log). The open stretches
+  // of floor, with a little room either side:
+  // (A piece of wood counts as sound until it has lost a third of what it
+  // held, eaten or rotted.)
+  const sound = (f) => {
+    f.full ??= f.cells.length * f.perCell;
+    return f.stock > (2 / 3) * f.full;
+  };
+  const blocked = new Uint8Array(GW);
+  for (let x = 0; x < GW; x++) {
+    for (let y = 0; y < w.ground[x]; y++) {
+      const i = y * GW + x, fid = w.food[i];
+      if (fid === -1 || (w.gone && w.gone[i])) continue;
+      const f = w.foods[fid];
+      if ((f.kind === 'log' || f.kind === 'branch') && sound(f)) { blocked[x] = 1; break; }
     }
-    if (!ok) continue;
+  }
+  const gaps = [];
+  for (let x = 10; x < GW - 10;) {
+    if (blocked[x]) { x++; continue; }
+    const a = x;
+    while (x < GW - 10 && !blocked[x]) x++;
+    const g0 = a === 10 ? a : a + 4, g1 = x === GW - 10 ? x : x - 4; // (room beside wood)
+    if (g1 - g0 >= 30) gaps.push([g0, g1]);
+  }
+  if (!gaps.length) return null;
+  // If nothing this long fits, what comes down is a shorter branch that does.
+  const widest = Math.max(...gaps.map(([a, b]) => b - a));
+  if (len > widest) { len = widest; big = false; }
+  const fits = gaps.filter(([a, b]) => b - a >= len);
+  let pick = rng() * fits.reduce((s, [a, b]) => s + (b - a - len + 1), 0);
+  let x0 = fits[0][0];
+  for (const [a, b] of fits) {
+    const n = b - a - len + 1;
+    if (pick < n) { x0 = a + Math.floor(pick); break; }
+    pick -= n;
+  }
+  const x1 = x0 + len;
+  const diam = Math.round(big ? rng.range(10, 14) : len < 40 ? rng.range(4, 6) : rng.range(5, 8));
+  {
+    let base = 0;
+    for (let x = x0; x < x1; x++) base = Math.max(base, w.litterTop[x]);
     const bottom = base + 1, top = bottom - diam;
     const id = w.foods.length;
     const f = { id, kind: 'log', x0, x1, top, bottom, diam, cells: [], leach: 0.0004, perCell: 1.0, fell: true };
@@ -312,11 +343,11 @@ export function dropWood(w, rng) {
       }
       if (w.surface) w.surface[x] = Math.min(w.surface[x], top + inset);
     }
+    f.full = f.cells.length * f.perCell;
     w.foods.push(f);
     buildHalo(w, f);
     return f;
   }
-  return null;
 }
 
 // --- Small things that land through the year -------------------------------------
