@@ -80,7 +80,7 @@ const D_DIE_INNER = 0.38;
 const INNER_CUTS = 12;     // most wasted inner cords let go per step
 const SPLIT_FED = 4;       // a part may split off only if it holds food at this many points (or its spore)
 const DORMANT_ACT = 0.25;   // below this activity a cord lies dormant (won't waste away)   // a cord between two living parts dies only this thin
-const RETRACT_PER_STEP = 4; // cords a dead branch loses per slow step
+const RETRACT_PER_STEP = 8; // cords a dead branch loses per slow step
 const SETTLE_SPAN = 2;       // columns either side a settling column moves with
 const DORMANT_UPKEEP = 0.15;  // share of full upkeep a cord costs while dry or cold mycelium idles
 const DORMANT_FLOOR = 0.05;  // least activity a cord keeps in dry or cold soil
@@ -98,7 +98,7 @@ const THICKEN = 0.06;        // per hour, toward a thicker target
 // down its idle cords HUNGRY_THIN times faster, recovering HUNGRY_RECYCLE.
 const FLOOR_STEPS = 24;      // slow steps (2 h each): two days of upkeep
 const GIVE_UP_H = 72;
-const TIP_WAIT_H = 720;      // how long a stalled tip keeps its cord from dying back
+const TIP_WAIT_H = 200;      // how long a stalled tip keeps its cord from dying back (about 8 days)
 const STARVE_GIVE_UP_H = 240; // a tip its colony is feeding, but that gets nothing through, gives up after this
 const ADRIFT_EDGES = 12;     // a piece smaller than this, on no food, runs down...
 const ADRIFT_COLONY = 2000;  // ...while the colony's main piece has at least this many cords
@@ -161,6 +161,7 @@ export function createNetwork(world) {
     ea: new Int32Array(cap), eb: new Int32Array(cap),
     eLen: new Float32Array(cap), eD: new Float32Array(cap),
     eQ: new Float32Array(cap), eBorn: new Float32Array(cap),
+    eGrey: new Float32Array(cap), // fungal hours a cord has lain idle and withering
     eU: new Float32Array(cap), // net flow averaged over the last day or so: what a cord's thickness follows
     // When each cord started and finished growing (sim minutes), and which tip grew it,
     // so the renderer can replay growth smoothly.
@@ -815,6 +816,9 @@ const eb0 = (net, e) => net.eb[e];
 // Nodes of a front species with nothing left to eat around them (within
 // two cells): the trailing edge, to be let go. null if no front species.
 const SENESCE = 0.03, SENESCE_D = 0.2;
+const GREY_D = 0.58;       // thinner than this and idle: withering (drawn greying)
+const GIVEN_UP_H = 48;     // withering this long: given up on, broken down
+const GIVEUP_THIN = 0.04;  // how fast a given-up cord thins away, per hour
 function frontBehind(net) {
   if (!SPECIES.some((S) => S.front)) return null;
   const w = net.world;
@@ -910,6 +914,15 @@ function upkeepAndAdapt(net, minute) {
     // (Breaking down hyphae is living work too: slow in cold or dry spells.)
     const thin = SPe.thin * (spent ? SPENT_THIN : 1) * (idleHungry ? HUNGRY_THIN : 1) * act[e];
     eD[e] += (target - eD[e]) * Math.min(1, (target > eD[e] ? THICKEN : thin) * FH);
+    // Given up: a cord that has lain idle and withering for a couple of
+    // days, with no waiting tip on it, is broken down for good, and fast,
+    // cold or not (only mycelium still alive is slowed by the cold; a
+    // dormant litter mat sitting out a cold spell isn't given up on).
+    const sittingOut = SPe.dormant && act[e] < DORMANT_ACT;
+    if (Math.abs(eQ[e]) < 0.02 && eD[e] < GREY_D && !tipAt[ea[e]] && !tipAt[eb[e]] && !sittingOut) {
+      net.eGrey[e] += FH;
+      if (net.eGrey[e] > GIVEN_UP_H) eD[e] += (SENESCE_D - eD[e]) * Math.min(1, GIVEUP_THIN * Math.max(0.5, act[e]) * FH);
+    } else net.eGrey[e] = 0;
     // A front species lets its old mycelium go once the food around it is
     // eaten: it withers whatever passes through it.
     if (behind && SPe.front && behind[ea[e]] && behind[eb[e]] && !tipAt[ea[e]] && !tipAt[eb[e]] &&
@@ -1753,7 +1766,7 @@ function addEdge(net, a, b, len, minute) {
   if (net.edgeCount === net.ea.length) growEdges(net);
   const e = net.edgeCount++;
   net.ea[e] = a; net.eb[e] = b; net.eLen[e] = Math.max(1, len);
-  net.eD[e] = D_NEW; net.eQ[e] = 0; net.eU[e] = 0; net.eBorn[e] = minute;
+  net.eD[e] = D_NEW; net.eQ[e] = 0; net.eU[e] = 0; net.eBorn[e] = minute; net.eGrey[e] = 0;
   net.eT0[e] = minute; net.eT1[e] = minute; net.eOwner[e] = -1;
   net.eId[e] = net.nextEdgeId++;
   net.nDeg[a]++; net.nDeg[b]++;
@@ -1808,7 +1821,7 @@ function compactEdges(net) {
     remapE[e] = k;
     if (k !== e) {
       net.ea[k] = net.ea[e]; net.eb[k] = net.eb[e]; net.eLen[k] = net.eLen[e];
-      net.eD[k] = net.eD[e]; net.eQ[k] = net.eQ[e]; net.eU[k] = net.eU[e]; net.eBorn[k] = net.eBorn[e];
+      net.eD[k] = net.eD[e]; net.eQ[k] = net.eQ[e]; net.eU[k] = net.eU[e]; net.eBorn[k] = net.eBorn[e]; net.eGrey[k] = net.eGrey[e];
       net.eT0[k] = net.eT0[e]; net.eT1[k] = net.eT1[e]; net.eOwner[k] = net.eOwner[e]; net.eId[k] = net.eId[e];
     }
     k++;
@@ -1869,7 +1882,7 @@ function growNodes(net) {
 }
 
 function growEdges(net) {
-  for (const key of ['ea', 'eb', 'eLen', 'eD', 'eQ', 'eU', 'eBorn', 'eT0', 'eT1', 'eOwner', 'eId']) net[key] = grow(net[key]);
+  for (const key of ['ea', 'eb', 'eLen', 'eD', 'eQ', 'eU', 'eBorn', 'eGrey', 'eT0', 'eT1', 'eOwner', 'eId']) net[key] = grow(net[key]);
 }
 
 function grow(arr) {
