@@ -22,6 +22,7 @@
 import { CELL, GW } from '../config.js';
 import { WOOD } from '../soilTypes.js';
 import { SPECIES } from '../sim/species.js';
+import { COLONY_COLORS, colonySlot } from '../config.js';
 
 const SEG = 6;
 const TIP_STRIDE = 10; // x, y, angle, progress, rate, idle, id, segment start, node, segment length
@@ -92,6 +93,7 @@ export class NetworkView {
     this.lastNow = 0;
     this.flowView = false;
     this.speciesView = false; // each colony coloured by its species
+    this.colonyView = false;  // each colony in its own colour
     this.flowClock = 0;
     this.clear();
   }
@@ -228,12 +230,27 @@ export class NetworkView {
       }
       if (this.lysed.length > 6000) this.lysed.splice(0, this.lysed.length - 6000);
     }
-    // Species of each cord (by the node it starts from), as a key offset.
-    const NS = snap.nodeSp, spk = new Uint16Array(n);
-    if (NS) for (let e = 0; e < n; e++) spk[e] = SPK * NS[a[e]];
-    this.spk = spk;
-    this.nodeSp = NS;
+    this.nodeSp = snap.nodeSp;
+    this.nodeGen = snap.nodeGen;
+    this.recolor();
     this.dirty = true;
+  }
+
+  // Each cord's colour slot, as a key offset: its species, or in the Colony
+  // view its colony's colour (by the node it starts from).
+  recolor() {
+    const n = this.edgeCount, a = this.ea, spk = new Uint16Array(n);
+    for (let e = 0; e < n; e++) spk[e] = SPK * this.slotOf(a[e]);
+    this.spk = spk;
+    this.spkMode = this.colonyView;
+  }
+  slotOf(node) {
+    if (this.colonyView) {
+      const G = this.nodeGen;
+      return G && node < G.length ? colonySlot(G[node]) : 0;
+    }
+    const S = this.nodeSp;
+    return S && node < S.length ? S[node] : 0;
   }
 
   // night: 0 (midday) .. 1 (night). resourceView: the analytic glow view.
@@ -245,17 +262,19 @@ export class NetworkView {
     this.easeThickness();
     if (speed > 0) this.flowClock += dt;
     const flow = this.flowView && !resourceView;
+    if (this.spkMode !== this.colonyView && this.ea) this.recolor();
+    const mapView = this.speciesView || this.colonyView;
 
     if (this.edgeCount > 0) {
       const W = ctx.canvas.width, H = ctx.canvas.height;
       const camKey = `${cam.x},${cam.y},${cam.zoom}`;
       if (camKey !== this.lastCamKey) { this.lastCamKey = camKey; this.camMovedT = now; }
       const moving = now - (this.camMovedT || 0) < 140;
-      const key = `${camKey},${resourceView},${flow},${this.speciesView},${W},${H}`;
+      const key = `${camKey},${resourceView},${flow},${this.speciesView},${this.colonyView},${W},${H}`;
       // Big networks are re-cached less often; tips and glow stay live.
       const every = Math.min(1200, Math.max(CACHE_MS, this.edgeCount / 15));
       const stale = key !== this.cacheKey;
-      const view = resourceView ? 'res' : flow ? 'flow' : this.speciesView ? 'species' : 'normal';
+      const view = resourceView ? 'res' : flow ? 'flow' : this.colonyView ? 'colony' : this.speciesView ? 'species' : 'normal';
       const needs = !this.cacheCam || this.cacheView !== view || this.cache.width !== W || this.cache.height !== H ||
         (stale && !moving) || (!stale && this.dirty && now - (this.cacheT || 0) > every) ||
         (!moving && this.liveCount > 2500 && now - (this.cacheT || 0) > CACHE_MS * 3) ||
@@ -326,8 +345,8 @@ export class NetworkView {
         const half = 2 + 3.5 * grow;
         const A = CORD[f.spA] || CORD[0], B = CORD[f.spB] || CORD[0];
         const wA = 0.5 + sc * 0.5;
-        const col = this.speciesView ? [240, 110, 80] : A.map((v, i) => Math.round(v * wA + B[i] * (1 - wA)));
-        ctx.strokeStyle = `rgba(${col.join(',')},${this.speciesView ? 0.75 : 0.4})`;
+        const col = this.colonyView ? [250, 250, 250] : this.speciesView ? [240, 110, 80] : A.map((v, i) => Math.round(v * wA + B[i] * (1 - wA)));
+        ctx.strokeStyle = `rgba(${col.join(',')},${this.speciesView || this.colonyView ? 0.75 : 0.4})`;
         ctx.lineWidth = Math.max(0.4, 0.6 / z);
         ctx.beginPath();
         const rows = 2 + Math.round(grow * 2);
@@ -346,8 +365,8 @@ export class NetworkView {
       const fade = Math.max(0, 1 - f.age / 1440);
       if (fade <= 0.02) continue;
       const A = CORD[f.spA] || CORD[0], B = CORD[f.spB] || CORD[0];
-      const col = this.speciesView ? [200, 60, 50] : A.map((v, i) => (v + B[i]) / 2);
-      ctx.strokeStyle = `rgba(${col.join(',')},${(this.speciesView ? 0.85 : 0.5) * fade})`;
+      const col = this.colonyView ? [250, 250, 250] : this.speciesView ? [200, 60, 50] : A.map((v, i) => (v + B[i]) / 2);
+      ctx.strokeStyle = `rgba(${col.join(',')},${(this.speciesView || this.colonyView ? 0.85 : 0.5) * fade})`;
       ctx.lineWidth = Math.max(1.4, 1.2 / z);
       ctx.beginPath();
       ctx.moveTo(f.x - nx * 6, f.y - ny * 6);
@@ -357,7 +376,7 @@ export class NetworkView {
     // Zone lines in wood: each deadlock, joined to its nearest neighbours
     // between the same two colonies.
     if (!lines.length) return;
-    ctx.strokeStyle = this.speciesView ? 'rgba(200,60,50,0.9)' : 'rgba(30,19,11,0.85)';
+    ctx.strokeStyle = this.colonyView ? 'rgba(250,250,250,0.9)' : this.speciesView ? 'rgba(200,60,50,0.9)' : 'rgba(30,19,11,0.85)';
     ctx.lineWidth = Math.max(1.1, 0.9 / z);
     ctx.beginPath();
     const JOIN = 34;
@@ -399,7 +418,7 @@ export class NetworkView {
       if (u >= 1) continue;
       L[keep++] = l;
       if (u < 0) continue;
-      const base = this.speciesView ? (VIEW[l.sp] || VIEW[0]) : (CORD[l.sp] || CORD[0]);
+      const base = this.colonyView ? [200, 200, 200] : this.speciesView ? (VIEW[l.sp] || VIEW[0]) : (CORD[l.sp] || CORD[0]);
       const brown = [122, 78, 44];
       const m = Math.min(1, u * 2.5);
       const col = base.map((v, i) => Math.round(v + (brown[i] - v) * m));
@@ -578,10 +597,11 @@ export class NetworkView {
       c.stroke(path);
       return;
     }
-    if (this.speciesView) {
-      // Species view: each species in its own strong colour; failing
-      // cords fade toward grey.
-      const col = (VIEW[sp] || VIEW[0]).map((v, i) => Math.round(v + ([120, 120, 120][i] - v) * wf));
+    if (this.speciesView || this.colonyView) {
+      // Species view: each species in its own strong colour (Colony view:
+      // each colony); failing cords fade toward grey.
+      const pal = this.colonyView ? COLONY_COLORS : VIEW;
+      const col = (pal[sp] || pal[0]).map((v, i) => Math.round(v + ([120, 120, 120][i] - v) * wf));
       c.strokeStyle = `rgba(${col.join(',')},${(wood ? 0.6 : 0.95) * (1 - 0.4 * wf)})`;
       c.lineWidth = Math.max(LW[lv], (0.8 + 0.01 * lv) / z);
       c.stroke(path);
@@ -717,7 +737,7 @@ export class NetworkView {
       out[k + 8] = ang; out[k + 9] = 1;
       // Drawn at the thickness the finished cord will have: a new cord
       // starts a little thinner than the one it grows from.
-      out[k + 11] = lvOf(p >= 0 ? Math.max(0.55, this.D[p] * 0.85) : 0.55) + (this.nodeSp && node < this.nodeSp.length ? SPK * this.nodeSp[node] : 0);
+      out[k + 11] = lvOf(p >= 0 ? Math.max(0.55, this.D[p] * 0.85) : 0.55) + SPK * this.slotOf(node);
     }
     this.placed = out;
     this.stemLen = cur;

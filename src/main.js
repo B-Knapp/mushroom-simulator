@@ -6,7 +6,7 @@ import { Renderer } from './renderer.js';
 import { bakeWorld } from './render/soil.js';
 import { loadAssets } from './render/assets.js';
 import { SPECIES } from './sim/species.js';
-import { PACES } from './config.js';
+import { PACES, colonyColor, colonyNumber } from './config.js';
 
 const canvas = document.getElementById('view');
 const clockEl = document.getElementById('clock');
@@ -90,14 +90,14 @@ function togglePause() {
 // ---- Views ----
 
 function setResourceView(on) {
-  if (on) { setFlowView(false); setSpeciesView(false); }
+  if (on) { setFlowView(false); setSpeciesView(false); setColonyView(false); }
   renderer.resourceView = on;
   resBtn.classList.toggle('active', on);
   legendEl.classList.toggle('hidden', !on);
 }
 
 function setFlowView(on) {
-  if (on) { setResourceView(false); setSpeciesView(false); }
+  if (on) { setResourceView(false); setSpeciesView(false); setColonyView(false); }
   renderer.flowView = on;
   flowBtn.classList.toggle('active', on);
   flowLegendEl.classList.toggle('hidden', !on);
@@ -109,12 +109,35 @@ const speciesLegendEl = document.getElementById('speciesLegend');
 speciesLegendEl.innerHTML = '<span>Species</span>' + SPECIES.map((S) =>
   `<span><i class="sw" style="background:rgb(${(S.look.view || S.look.cord).join(',')})"></i>${S.name}</span>`).join('');
 function setSpeciesView(on) {
-  if (on) { setResourceView(false); setFlowView(false); }
+  if (on) { setResourceView(false); setFlowView(false); setColonyView(false); }
   renderer.speciesView = on;
   speciesBtn.classList.toggle('active', on);
   speciesLegendEl.classList.toggle('hidden', !on);
 }
 speciesBtn.addEventListener('click', () => setSpeciesView(!renderer.speciesView));
+
+// Colony view: each colony (each individual, from its own spore) in its own
+// strongly different colour; the key lists the biggest, with species and size.
+const colonyBtn = document.getElementById('colonyView');
+const colonyLegendEl = document.getElementById('colonyLegend');
+function setColonyView(on) {
+  if (on) { setResourceView(false); setFlowView(false); setSpeciesView(false); }
+  renderer.colonyView = on;
+  colonyBtn.classList.toggle('active', on);
+  colonyLegendEl.classList.toggle('hidden', !on);
+  updateColonyLegend();
+}
+let legendKey = '';
+function updateColonyLegend() {
+  if (!renderer.colonyView) return;
+  const list = (state && state.net.byColony) || [];
+  const key = list.map((c) => `${c.gen}:${c.sp}:${Math.round(c.edges / 50)}`).join(',');
+  if (key === legendKey) return;
+  legendKey = key;
+  colonyLegendEl.innerHTML = '<span>Colonies</span>' + (list.length ? list.map((c) =>
+    `<span><i class="sw" style="background:rgb(${colonyColor(c.gen).join(',')})"></i>${SPECIES[c.sp].name} #${colonyNumber(c.gen)} · ${c.edges.toLocaleString()} cords</span>`).join('') : '<span>none yet</span>');
+}
+colonyBtn.addEventListener('click', () => setColonyView(!renderer.colonyView));
 
 // ---- Planting ----
 
@@ -179,6 +202,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'r' || e.key === 'R') setResourceView(!renderer.resourceView);
   else if (e.key === 'v' || e.key === 'V') setFlowView(!renderer.flowView);
   else if (e.key === 's' || e.key === 'S') setSpeciesView(!renderer.speciesView);
+  else if (e.key === 'c' || e.key === 'C') setColonyView(!renderer.colonyView);
   else if (e.key === '`') debugEl.classList.toggle('hidden');
 });
 
@@ -198,7 +222,7 @@ function formatClock(s) {
 worker.onmessage = (e) => {
   const d = e.data;
   if (d.seed !== seed) return; // stale message from a previous world
-  if (d.type === 'state') { state = d; state.recvT = performance.now(); }
+  if (d.type === 'state') { state = d; state.recvT = performance.now(); updateColonyLegend(); }
   else if (d.type === 'world') {
     loadAssets().then((assets) => {
       if (d.seed === seed) renderer.setWorld(d, bakeWorld(d, assets));

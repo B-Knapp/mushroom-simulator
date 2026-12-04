@@ -148,3 +148,6 @@ button.active {
 }
 #pace:hover { background: rgba(239, 230, 212, 0.14); }
 #pace option { color: #2a1e15; background: #efe6d4; }
+
+/* Colony view key: one colony a line. */
+#colonyLegend { flex-direction: column; gap: 4px; align-items: flex-start; }

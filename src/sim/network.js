@@ -1207,6 +1207,7 @@ export function networkSnapshot(net) {
     spores: net.sporeEvents.splice(0),
     nodeY: net.ny.slice(0, net.nodeCount),
     nodeSp: net.nSp.slice(0, net.nodeCount),
+    nodeGen: net.nGen.slice(0, net.nodeCount),
     edgeA, edgeB, edgeD, edgeQ, edgeT0, edgeT1, edgeOwner, edgeId,
     minute: net.minute,
     dying: takeDying(net),
@@ -1231,6 +1232,21 @@ function speciesCounts(net) {
   return out.map((o) => ({ colonies: o.colonies.size, edges: o.edges }));
 }
 
+// Each living colony: its number, species and how many cords it has,
+// biggest first (for the Colony view's key).
+function colonyCounts(net) {
+  const m = new Map();
+  for (let e = 0; e < net.edgeCount; e++) {
+    const a = net.ea[e];
+    if (a < 0) continue;
+    const g = net.nGen[a];
+    let c = m.get(g);
+    if (!c) m.set(g, (c = { gen: g, sp: net.nSp[a], edges: 0 }));
+    c.edges++;
+  }
+  return [...m.values()].sort((x, y) => y.edges - x.edges).slice(0, 12);
+}
+
 export function networkStats(net) {
   let active = 0, idle = 0;
   for (const t of net.tips) {
@@ -1243,6 +1259,7 @@ export function networkStats(net) {
     spore: net.started ? 'germinated' : net.planted.length ? 'waiting' : 'none',
     waiting: net.planted.length,
     bySpecies: speciesCounts(net),
+    byColony: colonyCounts(net),
     fights: net.fights.filter((f) => f.state === 'fight').length,
     fightLog: { ...net.fightLog },
   };

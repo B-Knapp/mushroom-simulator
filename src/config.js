@@ -25,6 +25,18 @@ export const SIM_MIN_PER_SEC_AT_1X = 60;
 
 export const SPEEDS = [0, 1, 10, 100, 1000];
 
+// Colony view: each colony (each individual, from its own spore) in one of
+// these strongly different colours, by colony number; they repeat after 12.
+export const COLONY_COLORS = [
+  [255, 77, 77], [77, 210, 255], [255, 214, 51], [124, 255, 107],
+  [199, 125, 255], [255, 140, 26], [255, 94, 196], [61, 123, 255],
+  [235, 235, 235], [0, 224, 160], [190, 110, 50], [170, 170, 0],
+];
+// (Colony numbers start at 2 in the sim; the first colony is shown as #1.)
+export const colonyNumber = (gen) => Math.max(1, gen - 1);
+export const colonySlot = (gen) => (colonyNumber(gen) - 1) % COLONY_COLORS.length;
+export const colonyColor = (gen) => COLONY_COLORS[colonySlot(gen)];
+
 // Growth pace: how fast the fungi live relative to the calendar. Tip
 // growth, eating, upkeep, thickening and thinning, die-back, sprouting,
 // foraging and fights all run at this fraction of their base rates (and
