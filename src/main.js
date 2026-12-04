@@ -198,6 +198,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === '2') { lastNonZero = 10; setSpeed(10); }
   else if (e.key === '3') { lastNonZero = 100; setSpeed(100); }
   else if (e.key === '4') { lastNonZero = 1000; setSpeed(1000); }
+  else if (e.key === '5') { lastNonZero = 10000; setSpeed(10000); }
   else if (e.key === 'f' || e.key === 'F') camera.fit();
   else if (e.key === 'r' || e.key === 'R') setResourceView(!renderer.resourceView);
   else if (e.key === 'v' || e.key === 'V') setFlowView(!renderer.flowView);

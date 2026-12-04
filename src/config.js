@@ -23,7 +23,7 @@ export const ENV_EVERY_TICKS = 24; // 2 simulated hours
 // At 1x, one real second is this many simulated minutes (1 sim hour).
 export const SIM_MIN_PER_SEC_AT_1X = 60;
 
-export const SPEEDS = [0, 1, 10, 100, 1000];
+export const SPEEDS = [0, 1, 10, 100, 1000, 10000];
 
 // Colony view: each colony (each individual, from its own spore) in one of
 // these strongly different colours, by colony number; they repeat after 12.
